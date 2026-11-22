@@ -862,6 +862,55 @@ def stat_inc(key, n=1):
     RUN_STATS[key] = RUN_STATS.get(key, 0) + n
 
 
+# ── 추출 결과 건강검진 (2026-11-23) ──
+# 두인옥션 화면 구조가 바뀌면 선택자가 빈 값을 돌려줘도 오류 없이 지나간다(실제: 경매 면적이 W47 탭에서 전부 비었는데
+# 알림이 없었다). 그래서 추출한 행의 "열별 채워진 비율"을 종류(경매 A / 공매 B)별로 세어, 정상일 때 거의 100% 채워지는 열이
+# 기준 아래로 떨어지면 ① 50건 모인 시점에 바로 경고(::error:: 주석) ② 실행 끝에 검증결과·비고에 적고 실행을 실패로 표시한다.
+# 기준값은 2026-11-21 W47 탭의 실제 비율(대부분 0.98~1.00)을 보고 여유를 둔 값이다. 지분 여부·pnu 등은 원래 비는 경우가 많아 제외.
+HEALTH_MIN_FILL = {
+    "사건번호": 0.95, "주소": 0.95, "용도": 0.9, "면적": 0.8, "진행상태": 0.9, "최저가율": 0.9,
+    "최저가": 0.9, "감평가": 0.9, "입찰일": 0.9, "상세페이지": 0.9,
+}
+HEALTH_MIN_ROWS = 30      # 이보다 적게 모였으면 판단하지 않는다(적은 표본의 우연)
+HEALTH_CANARY_ROWS = 50   # 이 건수가 모인 시점에 한 번 미리 경고한다
+COL_HEALTH = {"A": {"n": 0, "filled": {}}, "B": {"n": 0, "filled": {}}}
+
+
+def _health_filled(v):
+    return v is not None and str(v).strip() not in ("", "nan", "None", "NaN")
+
+
+def note_row_health(side, row):
+    """추출한 행(TEMPLATE_HEADERS 순서) 1건의 열별 채움을 센다. 50건째에 바로 점검해 경고를 낸다."""
+    try:
+        st = COL_HEALTH[side]
+        st["n"] += 1
+        for name in HEALTH_MIN_FILL:
+            idx = TEMPLATE_HEADERS.index(name)
+            if idx < len(row) and _health_filled(row[idx]):
+                st["filled"][name] = st["filled"].get(name, 0) + 1
+        if st["n"] == HEALTH_CANARY_ROWS:
+            for note in judge_column_health(side):
+                print(f"::error::[컬럼점검] {note} - 사이트 화면 구조가 바뀌었을 수 있습니다. 추출 선택자를 확인하세요")
+    except Exception:
+        pass   # 점검 때문에 수집이 멈추면 안 된다
+
+
+def judge_column_health(side, min_rows=HEALTH_MIN_ROWS, thresholds=None):
+    """종류별로 기준 아래로 떨어진 열을 찾는다 -> ['경매 면적 0% (기준 80% 이상, 0/1,871)', ...]. 표본이 적으면 빈 목록."""
+    st = COL_HEALTH.get(side) or {"n": 0, "filled": {}}
+    n = st["n"]
+    if n < min_rows:
+        return []
+    label = TYPE_A_LABEL if side == "A" else TYPE_B_LABEL
+    notes = []
+    for name, need in (thresholds or HEALTH_MIN_FILL).items():
+        got = st["filled"].get(name, 0)
+        if got / n < need:
+            notes.append(f"{label} {name} {got / n:.0%} (기준 {need:.0%} 이상, {got:,}/{n:,})")
+    return notes
+
+
 def record_issue(side, type_label, tid, case_no, reason, detail=""):
     """문제가 된 물건 1건을 기록한다. 사유별/전체 상한을 넘으면 개수만 세고 목록에는 안 남긴다."""
     stat_inc("issue_total")
@@ -1944,11 +1993,13 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
         소유자 = ""
         키워드 = ""
 
-        return [
+        row_out = [
             TYPE_A_LABEL, 사건번호, 주소, 참고사항, 용도, 면적, 진행상태, 최저가율,
             최저가, 감평가, 입찰일, 상세페이지, 신규여부, 지분여부,
             필지별주소, pnu, 토지이용계획, 소유자, 키워드,
         ]
+        note_row_health("A", row_out)
+        return row_out
     except StaleElementReferenceException:
         raise  # 호출부의 stale 처리/페이지 재시도가 동작하도록 삼키지 않는다
     except Exception as e:
@@ -2094,11 +2145,13 @@ def extract_row_pa(row, tid, chk_no=None, tot_no=None):
         소유자 = ""
         키워드 = ""
 
-        return [
+        row_out = [
             TYPE_B_LABEL, 사건번호, 주소, 참고사항, 용도, 면적, 진행상태, 최저가율,
             최저가, 감평가, 입찰일, 상세페이지, 신규여부, 지분여부,
             필지별주소, pnu, 토지이용계획, 소유자, 키워드,
         ]
+        note_row_health("B", row_out)
+        return row_out
     except StaleElementReferenceException:
         raise  # 호출부의 stale 처리/페이지 재시도가 동작하도록 삼키지 않는다
     except Exception as e:
@@ -3346,6 +3399,15 @@ def main():
         if incomplete_notes and deadline_hit:
             incomplete_notes.insert(0, f"마감 {RUN_DEADLINE_MINUTES:g}분 도달")
 
+        # --- 추출 결과 건강검진 (2026-11-23): 정상일 때 거의 다 채워지는 열이 비었는지 ---
+        health_notes = judge_column_health("A") + judge_column_health("B")
+        if health_notes:
+            print("[컬럼점검] ⚠️ 비정상으로 빈 열 발견: " + " / ".join(health_notes))
+            for _hn in health_notes:
+                record_issue("A" if _hn.startswith(TYPE_A_LABEL) else "B", "컬럼점검", "", "", "컬럼이상", _hn)
+        else:
+            print("[컬럼점검] ✅ 주요 열이 모두 정상 비율로 채워졌습니다.")
+
         # --- 진단 통계 / 문제 물건 목록 만들기 (실패해도 크롤링 결과 저장에는 영향 없음) ---
         run_diag = {}
         issues_final = []
@@ -3387,6 +3449,8 @@ def main():
                 verification_result += " / 건수 경고(허용범위): " + "; ".join(count_warn_notes)
             if incomplete_notes:
                 verification_result += " / 미완료: " + "; ".join(incomplete_notes)
+            if health_notes:
+                verification_result += " / 컬럼이상: " + "; ".join(health_notes)
 
             # --- 임시 배치 탭 정리 ---
             # (2026-10-24) 판단 기준은 "시트 합치기 결과(merge_result)"뿐이다. 예전에는 건수검증 문구가 붙은
@@ -3488,6 +3552,12 @@ def main():
             print(f"\n[종료 코드] 마감({RUN_DEADLINE_MINUTES:g}분) 도달로 일부만 수집했지만(" + "; ".join(incomplete_notes) +
                   ") 시트 합치기·건수검증은 정상이라 실패로 표시하지 않습니다. 이어지는 보충 실행이 나머지를 수집합니다.")
             print("::warning::수집이 마감 시간에 도달해 일부만 수집됨 - 이어지는 보충 실행(토요일 새벽)이 마무리합니다")
+
+        # (2026-11-23) 열이 비정상으로 비었으면(화면 구조 변경 의심) 데이터는 저장됐지만 실행을 실패로 표시해 알림이 가게 한다.
+        if health_notes:
+            print("\n[종료 코드] 추출 결과의 일부 열이 비정상으로 비어 있어 이번 실행을 실패로 표시합니다: " + "; ".join(health_notes))
+            print("::error::추출 열 이상(사이트 화면 구조 변경 의심): " + "; ".join(health_notes))
+            sys.exit(1)
 
 
 if __name__ == "__main__":
