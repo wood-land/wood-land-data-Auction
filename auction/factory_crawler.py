@@ -392,6 +392,62 @@ TEMPLATE_HEADERS = [
     '건물면적(평)',  # (2026-10-04 추가) 맨 뒤에만 추가 - 기존 필드 인덱스 전부 그대로 유지
 ]
 
+# ── 추출 결과 건강검진 (2026-11-23) ──
+# 두인옥션 화면 구조가 바뀌면 선택자가 빈 값을 돌려줘도 오류 없이 지나간다(실제: 경매 면적이 W47 탭에서 전부 비었는데 알림이 없었다).
+# 이 크롤러는 건물면적(평) 상한 필터가 '미확인'도 제외하므로, 면적 선택자가 깨지면 물건이 전부 사라지는 쪽으로 터진다.
+# 추출한 행의 열별 "채워진 비율"을 종류(경매 A / 공매 B)별로 세어 기준 아래로 떨어지면 ① 50건째 즉시 ::error:: 경고
+# ② 물건종류 하나가 끝날 때마다 _run_log 비고에 적고 ③ 실행 끝에 실패(exit 1)로 표시한다. 물건종류(공장/근린상가)마다 따로 센다.
+# 이 파생본은 토지만 있는 물건·건물만 있는 물건이 섞여 면적·건물면적은 기준을 낮게 잡았다.
+HEALTH_MIN_FILL = {
+    "사건번호": 0.95, "주소": 0.95, "용도": 0.9, "진행상태": 0.9, "최저가": 0.9, "입찰일": 0.9, "상세페이지": 0.9,
+    "면적": 0.4, "건물면적(평)": 0.4,
+}
+HEALTH_MIN_ROWS = 30
+HEALTH_CANARY_ROWS = 50
+COL_HEALTH = {"A": {"n": 0, "filled": {}}, "B": {"n": 0, "filled": {}}}
+HEALTH_FAILURES = []   # 물건종류마다 모은 이상 메모(실행 끝에서 실패 표시에 쓴다)
+
+
+def _health_filled(v):
+    return v is not None and str(v).strip() not in ("", "nan", "None", "NaN")
+
+
+def reset_column_health():
+    for side in ("A", "B"):
+        COL_HEALTH[side] = {"n": 0, "filled": {}}
+
+
+def note_row_health(side, row):
+    """추출한 행(TEMPLATE_HEADERS 순서) 1건의 열별 채움을 센다. 50건째에 바로 점검해 경고를 낸다."""
+    try:
+        st = COL_HEALTH[side]
+        st["n"] += 1
+        for name in HEALTH_MIN_FILL:
+            idx = TEMPLATE_HEADERS.index(name)
+            if idx < len(row) and _health_filled(row[idx]):
+                st["filled"][name] = st["filled"].get(name, 0) + 1
+        if st["n"] == HEALTH_CANARY_ROWS:
+            for note in judge_column_health(side):
+                print(f"::error::[컬럼점검] {note} - 사이트 화면 구조가 바뀌었을 수 있습니다. 추출 선택자를 확인하세요")
+    except Exception:
+        pass   # 점검 때문에 수집이 멈추면 안 된다
+
+
+def judge_column_health(side, min_rows=HEALTH_MIN_ROWS, thresholds=None):
+    """종류별로 기준 아래로 떨어진 열을 찾는다 -> ['경매 면적 0% (기준 40% 이상, 0/120)', ...]. 표본이 적으면 빈 목록."""
+    st = COL_HEALTH.get(side) or {"n": 0, "filled": {}}
+    n = st["n"]
+    if n < min_rows:
+        return []
+    label = TYPE_A_LABEL if side == "A" else TYPE_B_LABEL
+    notes = []
+    for name, need in (thresholds or HEALTH_MIN_FILL).items():
+        got = st["filled"].get(name, 0)
+        if got / n < need:
+            notes.append(f"{label} {name} {got / n:.0%} (기준 {need:.0%} 이상, {got:,}/{n:,})")
+    return notes
+
+
 FETCH_DETAIL_DOCS = True        # 상세페이지(필지별 주소/참고사항/등기요약)까지 받아올지 여부
 # 테스트용: 이 값(>0)이면 물건종류마다 경매 신규 N건만 수집하고 끝낸다(공매 생략, 이전 탭 정리 안 함).
 TEST_MAX_NEW_ITEMS = int((os.environ.get("TEST_MAX_NEW_ITEMS") or "0").strip() or 0)
@@ -1631,12 +1687,14 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
         소유자 = ""
         키워드 = ""
 
-        return [
+        row_out = [
             TYPE_A_LABEL, 사건번호, 주소, 참고사항, 용도, 면적, 진행상태, 최저가율,
             최저가, 감평가, 입찰일, 상세페이지, 신규여부, 지분여부,
             필지별주소, pnu, 토지이용계획, 소유자, 키워드,
             건물면적_평,  # (2026-10-04 추가) 맨 뒤에만 추가 - 기존 인덱스(data[13]/data[14] 등) 불변
         ]
+        note_row_health("A", row_out)
+        return row_out
     except Exception as e:
         print(f"[tid={tid}] 데이터 추출 중 오류 발생: {e}")
         return None
@@ -1760,12 +1818,14 @@ def extract_row_pa(row, tid, chk_no=None, tot_no=None):
         소유자 = ""
         키워드 = ""
 
-        return [
+        row_out = [
             TYPE_B_LABEL, 사건번호, 주소, 참고사항, 용도, 면적, 진행상태, 최저가율,
             최저가, 감평가, 입찰일, 상세페이지, 신규여부, 지분여부,
             필지별주소, pnu, 토지이용계획, 소유자, 키워드,
             건물면적_평,  # (2026-10-04 추가) extract_row()와 동일하게 맨 뒤에만 추가
         ]
+        note_row_health("B", row_out)
+        return row_out
     except Exception as e:
         print(f"[{TYPE_B_LABEL}][tid={tid}] 데이터 추출 중 오류 발생: {e}")
         return None
@@ -3003,6 +3063,7 @@ def main():
 
             seen_tids = set()
             doc_session = None
+            reset_column_health()   # 물건종류(공장/근린상가)마다 따로 점검
             total_new_count = 0
             test_limit_hit = False
             total_skip_existing = 0
@@ -3298,6 +3359,13 @@ def main():
             if GOOGLE_SHEETS_ENABLED:
                 save_registry_detail_rows_to_gsheet(google_sh, registry_detail_rows, registry_tab_name)
 
+            health_notes = judge_column_health("A") + judge_column_health("B")
+            if health_notes:
+                print(f"[컬럼점검][{ctgr_label}] ⚠️ 비정상으로 빈 열 발견: " + " / ".join(health_notes))
+                HEALTH_FAILURES.extend(f"{ctgr_label}: {_hn}" for _hn in health_notes)
+            else:
+                print(f"[컬럼점검][{ctgr_label}] ✅ 주요 열이 모두 정상 비율로 채워졌습니다.")
+
             sync_ok, remote_after_final = True, None
             if GOOGLE_SHEETS_ENABLED and category_ws is not None:
                 sync_ok, _remote_before, remote_after_final = sync_to_google_sheet(sheet, category_ws)
@@ -3311,7 +3379,7 @@ def main():
                         "종료후_원격행수": remote_after_final if remote_after_final is not None else "",
                         "이번실행_신규건수": total_new_count,
                         "이번실행_건너뛴기존건수": total_skip_existing,
-                        "검증결과": "OK" if sync_ok else "저장실패(로그 참고)",
+                        "검증결과": ("OK" if sync_ok else "저장실패(로그 참고)") + (" / 컬럼이상: " + "; ".join(health_notes) if health_notes else ""),
                         "비고": f"건물면적({area_pyeong_end:g}평 초과/미확인) 제외 {total_skip_area}건, "
                                 f"유찰횟수(1~2회 아님) 제외 {total_skip_fail_count}건, "
                                 f"등기부상세 탭 '{registry_tab_name}' {len(registry_detail_rows)}건",
@@ -3341,6 +3409,12 @@ def main():
         for label, tab, new_c, skip_c, area_c, fail_c in category_summaries:
             print(f"  [{label}] 탭 '{tab}': 신규 {new_c}건 / 기존건너뜀 {skip_c}건 / "
                   f"면적초과제외 {area_c}건 / 유찰횟수제외 {fail_c}건")
+
+    # (2026-11-23) 열이 비정상으로 비었으면(화면 구조 변경 의심) 데이터는 저장됐지만 실행을 실패로 표시해 알림이 가게 한다.
+    if HEALTH_FAILURES:
+        print("\n[종료 코드] 추출 결과의 일부 열이 비정상으로 비어 있어 이번 실행을 실패로 표시합니다: " + "; ".join(HEALTH_FAILURES))
+        print("::error::추출 열 이상(사이트 화면 구조 변경 의심): " + "; ".join(HEALTH_FAILURES))
+        sys.exit(1)
 
 
 if __name__ == "__main__":
