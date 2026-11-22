@@ -1875,15 +1875,7 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
         except NoSuchElementException:
             용도 = ""
 
-        면적 = None
-        try:
-            area_spans = row.find_elements(By.CSS_SELECTOR, "div.gray.f12 span.gray")
-            area_text = " ".join((s.get_attribute("textContent") or "") for s in area_spans)
-            m = re.search(r"토지\s*([\d,\.]+)\s*㎡", area_text) or re.search(r"건물\s*([\d,\.]+)\s*㎡", area_text)
-            if m:
-                면적 = float(m.group(1).replace(",", ""))
-        except Exception:
-            pass
+        면적 = extract_row_area(row)
 
         참고사항 = "-"
         try:
@@ -1961,6 +1953,33 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
         raise  # 호출부의 stale 처리/페이지 재시도가 동작하도록 삼키지 않는다
     except Exception as e:
         print(f"[tid={tid}] 데이터 추출 중 오류 발생: {e}")
+        return None
+
+
+# (2026-11-23) 두인옥션 경매 목록에서 면적 글자가 'div.gray.f12 span.gray' 안이 아니라 'div.gray.f12' 바로 안에 들어가도록 바뀌어
+# (예: <div class="gray f12">토지 6070㎡(1836.175평)</div>) 경매 면적이 W47 탭부터 전부 비었다. div 의 textContent 는 안쪽 span 글자도
+# 포함하므로 div 만 읽으면 예전 구조와 새 구조 모두 잡힌다.
+ROW_AREA_CSS = "div.gray.f12"
+
+
+def parse_land_area(text):
+    """'토지 6070㎡(1836.175평)' 같은 글에서 면적(㎡)을 읽는다. 토지가 있으면 토지, 없으면 건물. 없으면 None."""
+    m = re.search(r"토지\s*([\d,\.]+)\s*㎡", text or "") or re.search(r"건물\s*([\d,\.]+)\s*㎡", text or "")
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def extract_row_area(row):
+    try:
+        els = row.find_elements(By.CSS_SELECTOR, ROW_AREA_CSS)
+        return parse_land_area(" ".join((e.get_attribute("textContent") or "") for e in els))
+    except StaleElementReferenceException:
+        raise
+    except Exception:
         return None
 
 

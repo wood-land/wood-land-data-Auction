@@ -1542,7 +1542,7 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
 
         면적 = None
         try:
-            area_spans = row.find_elements(By.CSS_SELECTOR, "div.gray.f12 span.gray")
+            area_spans = row.find_elements(By.CSS_SELECTOR, "div.gray.f12")
             area_text = " ".join((s.get_attribute("textContent") or "") for s in area_spans)
             m = re.search(r"토지\s*([\d,\.]+)\s*㎡", area_text) or re.search(r"건물\s*([\d,\.]+)\s*㎡", area_text)
             if m:
@@ -1555,7 +1555,7 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
         # 면적이 잡힌다. 건물면적 상한 필터는 반드시 "건물" 텍스트만 따로 다시 찾는다.
         건물면적_평 = None
         try:
-            area_spans2 = row.find_elements(By.CSS_SELECTOR, "div.gray.f12 span.gray")
+            area_spans2 = row.find_elements(By.CSS_SELECTOR, "div.gray.f12")
             area_text2 = " ".join((s.get_attribute("textContent") or "") for s in area_spans2)
             m_bld = re.search(r"건물\s*([\d,\.]+)\s*㎡", area_text2)
             if m_bld:
