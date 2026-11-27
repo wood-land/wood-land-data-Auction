@@ -18,6 +18,7 @@ import re
 import random
 import io
 import base64
+import traceback
 from urllib.parse import parse_qs, unquote
 
 import requests
@@ -1325,6 +1326,24 @@ def cleanup_orphaned_batch_tabs(sh, max_age_hours=12):
     return removed
 
 
+def week_tab_has_enough_data(current_ws, sh, prev_label, min_rows=100, min_ratio=0.5):
+    """이번 주 탭에 데이터 행이 min_rows 개 이상이고(지난주 탭이 있으면 그 절반 이상일 때) True. 확인하지 못하면 False(지우지 않는 쪽이 안전하다)."""
+    if current_ws is None:
+        return False
+    try:
+        cur = max(0, len(current_ws.col_values(1)) - 1)
+        prev = 0
+        if sh is not None and prev_label:
+            try:
+                prev = max(0, len(sh.worksheet(prev_label).col_values(1)) - 1)
+            except Exception:  # noqa: BLE001
+                prev = 0
+        return cur >= min_rows and cur >= prev * min_ratio
+    except Exception as e:  # noqa: BLE001
+        print(f"[구글시트] 이번 주 탭 데이터 양을 확인하지 못해 오래된 탭 삭제를 건너뜁니다: {e}")
+        return False
+
+
 def cleanup_old_week_tabs(sh, retention=GOOGLE_SHEET_WEEK_RETENTION):
     if sh is None:
         return 0
@@ -1675,6 +1694,42 @@ def get_driver():
 
     service = Service()
     return webdriver.Chrome(service=service, options=chrome_options)
+
+
+def dump_page_diag(driver, tag):
+    """실패한 화면의 상태(제목·주소·본문 앞부분)를 로그로 남기고 /tmp/diag_<tag>.png|html 로 저장한다(Actions 백업 아티팩트에 올라간다).
+    2026-11-27: 깃에서 목록 화면을 못 불러와 0건으로 끝났는데 예외가 sys.exit 에 가려져 원인을 알 수 없었다."""
+    try:
+        print(f"[진단:{tag}] 제목={driver.title!r} / 주소={driver.current_url}")
+        body = driver.find_element(By.TAG_NAME, "body").text
+        print(f"[진단:{tag}] 본문 앞부분: {' | '.join(body.split(chr(10))[:12])[:600]}")
+        print(f"[진단:{tag}] 화면 요소: lsTbody={len(driver.find_elements(By.ID, 'lsTbody'))}, "
+              f"행={len(driver.find_elements(By.CSS_SELECTOR, '#lsTbody > tr[data-tid]'))}, 페이지 길이={len(driver.page_source):,}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[진단:{tag}] 화면 상태를 읽지 못했습니다: {e}")
+    for ext, fn in (("png", lambda f: driver.save_screenshot(f)),
+                    ("html", lambda f: open(f, "w", encoding="utf-8").write(driver.page_source))):
+        try:
+            fn(f"/tmp/diag_{tag}.{ext}" if os.name != "nt" else os.path.join(os.environ.get("TEMP", "."), f"diag_{tag}.{ext}"))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def open_list_page(driver, url, tag="list", tries=3, wait=45):
+    """목록 화면을 열고 #lsTbody 가 나타날 때까지 기다린다. 못 열면 화면 진단을 남기고 간격을 늘려 다시 시도한다(마지막엔 예외를 그대로 올린다)."""
+    last = None
+    for attempt in range(1, tries + 1):
+        try:
+            driver.get(url)
+            wait_for_list(driver, timeout=wait)
+            return
+        except Exception as e:  # noqa: BLE001
+            last = e
+            print(f"[접속] {tag} 목록 화면 열기 실패 ({attempt}/{tries}회): {type(e).__name__}: {str(e)[:160]}")
+            dump_page_diag(driver, f"{tag}_{attempt}")
+            if attempt < tries:
+                time.sleep(30 * attempt)
+    raise last
 
 
 def dismiss_alert_if_present(driver, tid=None):
@@ -2894,10 +2949,10 @@ def main():
     ca_recollect_attempt = 0
     pa_recollect_attempt = 0
     deadline_hit = False
+    fatal_note = ""   # 수집 도중 처리하지 못한 예외(있으면 로그에 원인을 남기고 실행을 실패로 표시한다)
 
     try:
-        driver.get(BASE_URL)
-        wait_for_list(driver)
+        open_list_page(driver, BASE_URL, "start")
         time.sleep(1)
 
         if FETCH_DETAIL_DOCS:
@@ -2907,8 +2962,7 @@ def main():
         ca_recollect_attempt = 0
         while collect_mode in ("type_a", "both"):
             ca_recollect_attempt += 1
-            driver.get(BASE_URL)
-            wait_for_list(driver)
+            open_list_page(driver, BASE_URL, f"a{ca_recollect_attempt}")
             time.sleep(1)
             share_tids_ca = set()
             if FETCH_DETAIL_DOCS:
@@ -3310,6 +3364,12 @@ def main():
               f"지금까지 모은 데이터를 공유 탭에 병합합니다.")
     except StaleElementReferenceException:
         print("페이지 갱신 중 요소 참조가 끊겼습니다. 지금까지 수집된 데이터로 저장합니다.")
+    except Exception as e:  # noqa: BLE001
+        # 2026-11-27: 예외를 잡지 않아 finally 의 sys.exit(1) 에 가려져 원인이 로그에 없었다. 원인과 화면 상태를 남기고 아래에서 실패로 표시한다.
+        fatal_note = f"수집 중 예외 {type(e).__name__}: {str(e)[:200]}"
+        print("\n[오류] " + fatal_note)
+        print(traceback.format_exc())
+        dump_page_diag(driver, "fatal")
     finally:
         # --- 건수 검증: 사이트가 보여준 총 건수 vs 실제로 스캔/저장된 건수 비교 ---
         # (2026-09-12 추가) "크롤링이 끝나면 실제 저장된 행 수가 사이트가 보여준
@@ -3398,6 +3458,8 @@ def main():
                 + (f" / 시작 {pa_expected_total:,}" if pa_expected_total > 0 else "") + ")")
         if incomplete_notes and deadline_hit:
             incomplete_notes.insert(0, f"마감 {RUN_DEADLINE_MINUTES:g}분 도달")
+        if fatal_note:
+            incomplete_notes.insert(0, fatal_note)
 
         # --- 추출 결과 건강검진 (2026-11-23): 정상일 때 거의 다 채워지는 열이 비었는지 ---
         health_notes = judge_column_health("A") + judge_column_health("B")
@@ -3507,7 +3569,11 @@ def main():
             # 실행은 예약 전용 주차 탭을, 수동 실행은 수동 전용 탭을). 과거 데이터는
             # 필요 없다는 방침에 따라 둘 다 보관 기간을 최소로 유지한다.
             if is_scheduled_run and google_sh is not None:
-                cleanup_old_week_tabs(google_sh, GOOGLE_SHEET_WEEK_RETENTION)
+                # 2026-11-27: 이번 주 탭이 비어 있는데(수집 실패) 지난주 탭을 지워 11,319행이 사라졌다. 이번 주 탭에 데이터가 충분할 때만 지난 탭을 지운다.
+                if week_tab_has_enough_data(current_week_ws, google_sh, prev_week_label):
+                    cleanup_old_week_tabs(google_sh, GOOGLE_SHEET_WEEK_RETENTION)
+                else:
+                    print("[구글시트] 이번 주 탭의 데이터가 아직 충분하지 않아(수집 실패·중단 의심) 지난주 탭을 지우지 않고 보존합니다.")
             elif not is_scheduled_run and google_sh is not None:
                 cleanup_old_manual_tabs(google_sh, GOOGLE_SHEET_MANUAL_RETENTION)
 
