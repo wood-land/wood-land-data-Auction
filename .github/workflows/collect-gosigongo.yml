@@ -136,6 +136,7 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           GOOGLE_CREDENTIALS_EDITER: ${{ secrets.GOOGLE_CREDENTIALS_EDITER }}  # 수집 로그를 구글시트로 보낸다(없으면 건너뜀)
           GOOGLE_SHEET_ID: ${{ secrets.GOSI_GOOGLE_SHEET_ID }}
+          CHECKPOINT_COMMIT: "1"  # 고시공고 단계가 끝날 때와 10분마다 DB 를 중간 저장(러너가 죽어도 결과·로그가 남게)
         run: |
           ARGS="--region $REGION --blocked skip"
           [ "${ATTEMPT:-1}" -lt 3 ] && ARGS="$ARGS --preflight"

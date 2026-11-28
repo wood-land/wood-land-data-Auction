@@ -292,8 +292,11 @@ class RunLog:
             with self._lock:
                 snapshot = {k: list(v) for k, v in self._rows.items()}
             sent = {}
+            done = getattr(self, "_sheet_sent", None)
+            if done is None:
+                done = self._sheet_sent = {}
             for name, headers in SHEETS.items():
-                rows = snapshot[name]
+                rows = snapshot[name][done.get(name, 0):]  # 중간 저장(체크포인트)에서 이미 보낸 행은 다시 보내지 않는다
                 if not rows:
                     continue
                 tab = f"{self.region}_{name}"
@@ -310,6 +313,7 @@ class RunLog:
                                   json={"values": [[("" if v is None else v) for v in row] for row in rows[i:i + 500]]})
                     r.raise_for_status()
                 sent[tab] = len(rows)
+                done[name] = done.get(name, 0) + len(rows)
             print(f"[수집로그] 구글시트 저장 {sent}")
             self._update_index(sess, base)
         except Exception as e:  # 시트 때문에 수집이 멈추면 안 된다

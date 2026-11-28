@@ -11,14 +11,16 @@ run_scheduled.py - GitHub Actions(스케줄)용 수집 실행기: 고시공고 +
 output/시군구_공보게시판_목록_new.xlsx(git 추적) 의 '공보게시판' 시트를 읽는다.
 """
 import argparse
+import datetime as dt
 import os
+import queue
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -124,7 +126,12 @@ class _ActivityStdout:
         return getattr(self._inner, name)
 
 
-def run_with_stall_guard(fn, activity, stall=STALL_SECONDS):
+MAX_UNIT_SECONDS = 2400  # 출력이 계속 나와도 지자체 하나가 이 시간(초, 40분)을 넘기면 포기한다(정상은 보통 수 분)
+GAZETTE_STALL_SECONDS = 600  # 공보: 이 시간(초) 동안 출력도 끝난 게시판도 없으면 남은 게시판을 멈춘 것으로 본다
+CHECKPOINT_SECONDS = 600  # 중간 저장 최소 간격(초)
+
+
+def run_with_stall_guard(fn, activity, stall=STALL_SECONDS, max_total=MAX_UNIT_SECONDS):
     """fn() 을 별도 스레드에서 돌리고 -> (끝났는지, 반환값, 예외). stall 초 동안 출력이 없으면 기다리지 않고 (False, None, None).
     멈춘 스레드는 죽일 수 없어 데몬으로 그냥 두고(결과는 버림) 다음 지자체로 넘어간다. 다음 스케줄 실행에서 다시 수집한다."""
     box = {}
@@ -137,12 +144,81 @@ def run_with_stall_guard(fn, activity, stall=STALL_SECONDS):
 
     t = threading.Thread(target=target, daemon=True)
     activity.last = time.time()
+    t0 = time.time()
     t.start()
     while t.is_alive():
         t.join(5)
-        if t.is_alive() and time.time() - activity.last > stall:
+        if t.is_alive() and (time.time() - activity.last > stall or time.time() - t0 > max_total):
             return False, None, None
     return True, box.get("value"), box.get("error")
+
+
+def map_with_stall_guard(fn, items, workers, activity, stall=GAZETTE_STALL_SECONDS):
+    """items 각각에 fn 을 데몬 스레드 workers 개로 돌려 결과 리스트(items 순서)를 돌려준다. 멈춘 항목은 None.
+    stall 초 동안 출력도 새 완료도 없으면 남은 항목을 포기한다(멈춘 스레드는 죽일 수 없어 데몬으로 두고, 종료를 막지 않는다)."""
+    results = [None] * len(items)
+    finished = [False] * len(items)
+    todo = queue.Queue()
+    for i in range(len(items)):
+        todo.put(i)
+    last = [time.time()]
+
+    def worker():
+        while True:
+            try:
+                i = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                results[i] = fn(items[i])
+            except BaseException as e:  # noqa: BLE001 - 한 게시판의 예외가 나머지를 멈추지 않게 한다
+                results[i] = e
+            finished[i] = True
+            last[0] = time.time()
+
+    for _ in range(max(1, min(workers, len(items)))):
+        threading.Thread(target=worker, daemon=True).start()
+    while not all(finished):
+        time.sleep(1)
+        if time.time() - max(last[0], activity.last) > stall:
+            break
+    return results
+
+
+_CK = {"t": 0.0}
+
+
+def checkpoint(con, force=False):
+    """환경변수 CHECKPOINT_COMMIT 이 있으면(Actions) 지금까지의 DB 와 구글시트 로그를 중간 저장한다(DB 저장소 commit·push).
+    러너가 도중에 죽어도(2026-11-22·26 충남: runner lost communication) 그때까지의 결과와 로그가 남게 한다. 실패해도 수집은 계속한다."""
+    if not os.environ.get("CHECKPOINT_COMMIT"):
+        return
+    if not force and time.time() - _CK["t"] < CHECKPOINT_SECONDS:
+        return
+    _CK["t"] = time.time()
+    try:
+        con.commit()
+        dbfile = next(r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main")
+        d = os.path.dirname(dbfile)
+
+        def git(*args, timeout=180):
+            return subprocess.run(["git", "-C", d, "-c", "user.name=github-actions[bot]", "-c",
+                                   "user.email=41898282+github-actions[bot]@users.noreply.github.com", *args],
+                                  capture_output=True, text=True, timeout=timeout)
+
+        LOG.flush_sheets()  # 지금까지 쌓인 로그를 시트에 먼저 보낸다(이미 보낸 행은 다시 보내지 않는다)
+        git("add", dbfile)
+        if git("diff", "--cached", "--quiet").returncode == 0:
+            return
+        git("commit", "-m", f"chore(gosi): {LOG.region} 수집 중간 저장 ({dt.datetime.now(dt.timezone.utc):%F %H:%M} UTC)")
+        for _ in range(3):
+            if git("pull", "--rebase", "--autostash").returncode == 0 and git("push").returncode == 0:
+                print("[중간 저장] DB 를 저장소에 올렸습니다", flush=True)
+                return
+            time.sleep(5)
+        print("[경고] 중간 저장 push 실패(수집은 계속)", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[경고] 중간 저장 실패: {type(e).__name__}: {str(e)[:150]}", flush=True)
 
 
 def job_gosigongo(con, days, delay, provinces, cities, region=None, blocked="all", reread=False):
@@ -171,7 +247,7 @@ def job_gosigongo(con, days, delay, provinces, cities, region=None, blocked="all
                     lambda: run_city(city, days=days, output_dir=tmp, dry_run=False, delay=delay, jose_sink=sink,
                                      skip_keys=seen, outcomes=outcomes), activity)
                 if not done:  # 멈춤: 이 지자체는 포기하고(저장·처리기록 없음) 다음 지자체로. 다음 스케줄에 다시 수집된다
-                    msg = f"{STALL_SECONDS // 60}분 넘게 진행이 없어 건너뜀(다음 스케줄에 다시 수집)"
+                    msg = f"{STALL_SECONDS // 60}분 넘게 진행이 없거나 {MAX_UNIT_SECONDS // 60}분을 넘겨 건너뜀(다음 스케줄에 다시 수집)"
                     print(f"[멈춤] {name}/{city.city}: {msg}", flush=True)
                     failed.append(f"{name}/{city.city}: 멈춤")
                     LOG.board({"city": city.city, "kind": "고시공고", "status": "오류(멈춤)", "detail": f"{name}/{city.city} {msg}",
@@ -183,6 +259,7 @@ def job_gosigongo(con, days, delay, provinces, cities, region=None, blocked="all
                 n, d = S.save_parcels(con, resolver, city.city, "고시공고", sink)
                 new_parcels, dropped = new_parcels + n, dropped + d
                 S.record_seen(con, "고시공고", city.city, outcomes)  # 필지를 저장한 뒤에 기록한다
+                checkpoint(con)
             except Exception as e:
                 failed.append(f"{name}/{city.city}: {type(e).__name__}")
                 traceback.print_exc()
@@ -193,6 +270,7 @@ def job_gosigongo(con, days, delay, provinces, cities, region=None, blocked="all
     summary = f"고시공고 {total}건, 새 필지(PNU) {new_parcels}건, PNU 변환실패 {dropped}건, PNU {resolver.stats}, 실패 {len(failed)}곳 {failed[:20]}, {LOG.code_summary()}"
     print(summary)
     S.log_run(con, started, "gosigongo", days, summary)
+    checkpoint(con, force=True)  # 고시공고 단계가 끝났으니 공보 단계에서 러너가 죽어도 이 결과는 남긴다
 
 
 def job_gazette(con, days, workers, excel, modules, cities, blocked="all", reread=False):
@@ -215,13 +293,32 @@ def job_gazette(con, days, workers, excel, modules, cities, blocked="all", rerea
     t0 = time.time()
     # 일정 수만큼 끊어 저장해, 실행 시간 제한으로 끊겨도 앞부분 결과는 DB에 남긴다
     chunk = max(workers * 3, 12)
-    with ThreadPoolExecutor(workers) as ex:
+    activity = _ActivityStdout(sys.stdout)  # 게시판이 출력을 계속 내는 동안은 멈춘 것으로 보지 않는다
+    sys.stdout = activity
+    try:
         for i in range(0, len(jobs), chunk):
-            results = list(ex.map(G.process_board, jobs[i:i + chunk]))
+            part = jobs[i:i + chunk]
+            raw = map_with_stall_guard(G.process_board, part, workers, activity)
+            results = []
+            for job, r in zip(part, raw):
+                if isinstance(r, dict):
+                    results.append(r)
+                    continue
+                b = job[0]  # 멈췄거나 예외로 끝난 게시판: 처리 기록 없이 오류 행만 남기고 다음 스케줄에 다시 읽는다
+                why = "STALL" if r is None else f"{type(r).__name__}: {str(r)[:120]}"
+                msg = (f"{GAZETTE_STALL_SECONDS // 60}분 넘게 진행이 없어 건너뜀(다음 스케줄에 다시 수집)" if r is None else "게시판 처리 중 예외")
+                results.append({"module": b["module"], "city": b["city"], "kind": b["kind"], "url": b["url"],
+                                "status": "오류(멈춤)" if r is None else "오류(게시판 전체)", "detail": msg, "posts": 0,
+                                "attachments": 0, "notices": 0, "comp_notices": 0, "rows": 0, "ocr_rows": 0, "skipped": 0,
+                                "outcomes": [], "addr": [], "notice_list": [], "errors": [why]})
+                print(f"[{'멈춤' if r is None else '오류'}] {b['module']}/{b['city']} {b['kind']}: {msg}", flush=True)
             n, d = S.save_gazette(con, results, resolver)  # 필지 저장 뒤 처리한 글을 기록한다(save_gazette 안)
             new_addr, dropped = new_addr + n, dropped + d
             counts.update(r["status"] for r in results)
             print(f"  진행 {min(i + chunk, len(jobs))}/{len(jobs)} ({time.time() - t0:.0f}초)", flush=True)
+            checkpoint(con)
+    finally:
+        sys.stdout = activity._inner
     summary = f"공보 {len(jobs)}곳, 새 필지(PNU) {new_addr}건, PNU 변환실패 {dropped}건, PNU {resolver.stats}, 상태 {dict(counts)}"
     print(summary)
     S.log_run(con, started, "gazette", days, summary)
