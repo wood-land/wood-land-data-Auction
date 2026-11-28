@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import crawler as C  # noqa: E402
+import factory_crawler as F  # noqa: E402
 
 ROW = """<tr>
 <th class="land w8"><span class="show_b">토지</span></th><th class="w4 no-mobile land1"><span class="show_b">{no}</span></th>
@@ -86,6 +87,23 @@ class PublicSaleParcelAreasTest(unittest.TestCase):
         self.assertEqual([v[0] for v in vals], [55.0, 124.0])
         self.assertIsNone(C.allocate_parcel_values_pa(_data(area=500.0), areas, 2))
         self.assertIsNone(C.allocate_parcel_values_pa(_data(area=179.0), areas[:1], 1))
+
+
+class FactoryCrawlerSameBehaviorTest(unittest.TestCase):
+    """공장·근린상가 크롤러(factory_crawler.py)도 같은 규칙을 쓴다(2026-11-28)."""
+
+    def test_auction_and_public_sale(self):
+        det = F.extract_parcel_details(BeautifulSoup(CA_HTML, "html.parser"))
+        vals = F.allocate_parcel_values(_data(), det, 4)
+        self.assertEqual([v[0] for v in vals], [528.0, 542.0, 509.0, 165.88])
+        self.assertEqual(sum(v[2] for v in vals), 268425000)
+        areas = F.extract_parcel_areas_pa(BeautifulSoup(PA_HTML, "html.parser"))
+        pv = F.allocate_parcel_values_pa(_data(area=179.0, minp=358000000, apsl=500000000), areas, 2)
+        self.assertEqual([v[0] for v in pv], [55.0, 124.0])
+
+    def test_mismatch_falls_back(self):
+        det = F.extract_parcel_details(BeautifulSoup(CA_HTML, "html.parser"))
+        self.assertIsNone(F.allocate_parcel_values(_data(area=5000.0), det, 4))
 
 
 if __name__ == "__main__":
