@@ -180,6 +180,8 @@ def read_attachment_text(session, att, referer, seen_hash, stat):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 for name in z.namelist():
+                    if JX.is_cadastral_resurvey(name):
+                        continue  # zip 안의 지적확정조서·지적재조사 파일은 읽지 않는다(청주시보 첨부서류.zip, 2026-11-28)
                     if name.lower().endswith((".pdf", ".hwpx", ".docx", ".hwp")):
                         member = z.read(name)
                         mk = GX.sniff_kind(member)
@@ -281,7 +283,12 @@ def process_board(args):
             continue
         if not post["detail_url"]:
             no_detail += 1
-        atts = [a for a in atts if a["ext"] in DOC_EXT and a["url"]][:MAX_ATTACH_PER_POST]
+        atts = [a for a in atts if a["ext"] in DOC_EXT and a["url"]]
+        n_cad = sum(1 for a in atts if JX.is_cadastral_resurvey(a.get("name")))
+        if n_cad:  # 지적재조사·지적확정조서 첨부는 읽지 않는다(사용자 지시 2026-11-28)
+            atts = [a for a in atts if not JX.is_cadastral_resurvey(a.get("name"))]
+            res["blacklisted"] = res.get("blacklisted", 0) + n_cad
+        atts = atts[:MAX_ATTACH_PER_POST]
         res["attachments"] += len(atts)
         for att in atts:
             try:

@@ -1646,6 +1646,15 @@ def not_a_document(data):
 FORM_FILENAME_RE = re.compile(r"의견\s*(제출)?서|제출서|신청서|동의서|추천서|위임장|서약서|확인서|\(서식\s*\d*\)|\[서식\s*\d*\]|양식")
 
 
+# 지적재조사사업 문서(지적확정조서·지적재조사 지구 서류): 공익사업 보상이 아니라 지적 정리라 읽지 않는다(사용자 지시 2026-11-28).
+# 공백이 끼어도(지 적 확 정 조 서) 걸리게 글자 사이 공백을 허용한다.
+CADASTRAL_RE = re.compile(r"지\s*적\s*재\s*조\s*사|지\s*적\s*확\s*정\s*조\s*서")
+
+
+def is_cadastral_resurvey(text):
+    return bool(CADASTRAL_RE.search(text or ""))
+
+
 # 공사·용역 입찰 서류(설계내역서·견적·계약조건 등): 필지 목록이 아니므로 읽지 않는다
 NON_LAND_FILENAME_RE = re.compile(r"설계\s*(설명|내역)서|내역서|입찰|견적|계약\s*(이행|조건)|과업\s*지시|시방서|공내역")
 
@@ -1714,6 +1723,9 @@ def extract_from_attachment(data, ext, filename, title, regions, site_name="", c
     rep = report if report is not None else {}
     rep.update({"code": "OK", "detail": "", "table_rows": 0, "text_rows": 0, "ai_rows": 0, "bad_rows": 0, "skipped_lots": 0,
                 "skipped_public": 0})
+    if is_cadastral_resurvey(filename):
+        rep["code"], rep["detail"] = "CADASTRAL", "지적재조사·지적확정조서 문서(사용자 지시로 추출 제외)라 읽지 않음"
+        return []
     if FORM_FILENAME_RE.search(filename or "") and "조서" not in (filename or ""):
         rep["code"], rep["detail"] = "FORM", "의견서·신청서 등 양식 첨부(필지 목록 아님)라 읽지 않음"
         return []
