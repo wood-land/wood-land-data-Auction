@@ -2477,6 +2477,74 @@ def extract_parcel_texts(soup):
     return parcels
 
 
+def _first_number(text):
+    m = re.search(r"([\d,]+(?:\.\d+)?)\s*㎡", text or "")
+    return float(m.group(1).replace(",", "")) if m else None
+
+
+def extract_parcel_details(soup):
+    """'매각 물건 현황' 표에서 필지별 면적·감정가를 읽는다(extract_parcel_texts 와 같은 순서·같은 행 거름 규칙).
+    각 행: {"area": 감정가에 해당하는 면적(지분이면 지분 면적), "area_total": 전체 면적, "share": 지분 여부, "appraisal": 감정가(원)}.
+    값을 못 읽은 항목은 None. (v38, 2026-11-28: '외 N필지' 사건이 모든 필지에 사건 합계 면적을 복사해 공시지가 대비 비율이 틀렸다)"""
+    details = []
+    rows_tbody = soup.select_one("table.ViewTbl tbody.rowsTbody")
+    if not rows_tbody:
+        return details
+    for tr in rows_tbody.find_all("tr"):
+        first_td = tr.find("td")
+        first_div = first_td.find("div") if first_td else None
+        if not first_div:
+            continue
+        if not first_div.get_text(separator=" ", strip=True).split("[")[0].strip():
+            continue
+        rights = [td for td in tr.find_all("td")
+                  if "right" in (td.get("class") or []) and "no-mobile" not in (td.get("class") or [])]
+        area = area_total = appraisal = None
+        share = False
+        if rights:
+            atxt = rights[0].get_text(separator=" ", strip=True)
+            area_total = _first_number(atxt)
+            m_share = re.search(r"지분\s*:?\s*([\d,]+(?:\.\d+)?)\s*㎡", atxt)
+            if m_share:
+                share = True
+                area = float(m_share.group(1).replace(",", ""))
+            else:
+                area = area_total
+        if len(rights) >= 2:
+            digits = re.sub(r"[^\d]", "", rights[1].get_text(separator=" ", strip=True).split("원")[0])
+            appraisal = int(digits) if digits else None
+        details.append({"area": area, "area_total": area_total, "share": share, "appraisal": appraisal})
+    return details
+
+
+def allocate_parcel_values(data, details, n_parcels):
+    """여러 필지 사건의 필지별 (면적, 감평가, 최저가)를 돌려준다. 안전하게 맞출 수 없으면 None(예전처럼 사건 값을 그대로 복사).
+    - 면적·감평가는 표의 필지별 값, 최저가는 사건 최저가를 필지별 감정가 비율로 나눈다(합이 사건 최저가와 같게 마지막 필지가 나머지).
+    - 필지별 감정가 합이 사건 감평가와 1% 넘게 다르거나 면적 합이 사건 면적과 1% 넘게 다르면 표를 잘못 읽은 것이라 쓰지 않는다."""
+    if n_parcels < 2 or len(details) != n_parcels:
+        return None
+    if any(d.get("area") is None or d.get("appraisal") is None for d in details):
+        return None
+    total_apsl = sum(d["appraisal"] for d in details)
+    if total_apsl <= 0:
+        return None
+    case_min, case_apsl, case_area = data[8], data[9], data[5]
+    if isinstance(case_apsl, (int, float)) and case_apsl and abs(total_apsl - case_apsl) / case_apsl > 0.01:
+        return None
+    total_area = sum(d["area"] for d in details)
+    if isinstance(case_area, (int, float)) and case_area and abs(total_area - case_area) / case_area > 0.01:
+        return None
+    out, used = [], 0
+    for i, d in enumerate(details):
+        if isinstance(case_min, (int, float)) and case_min:
+            minp = int(case_min) - used if i == n_parcels - 1 else int(round(case_min * d["appraisal"] / total_apsl))
+            used += minp
+        else:
+            minp = case_min
+        out.append((d["area"], d["appraisal"], minp))
+    return out
+
+
 def build_full_parcel_address(base_address, parcel_text):
     if not base_address or not parcel_text:
         return parcel_text or base_address or ""
@@ -2537,6 +2605,68 @@ def extract_parcel_rows_pa(soup):
             continue
         rows.append((share_col_text, remark_text))
     return rows
+
+
+def extract_parcel_areas_pa(soup):
+    """공매 상세 '번호/종별(지목)/면적/지분/비고' 표에서 행마다 면적을 읽는다(v38, 2026-11-28).
+    각 행: {"kind": 종별(예: '토지 > 대'), "area": 면적 칸의 첫 ㎡ 값, "total": 지분 칸의 '총면적 N㎡' 값}. 면적을 못 읽은 행은 건너뛴다."""
+    target_table = None
+    for table in soup.find_all("table"):
+        header_cells = [th.get_text(strip=True) for th in table.find_all("th")]
+        if "번호" in header_cells and "종별(지목)" in header_cells and "비고" in header_cells:
+            target_table = table
+            break
+    if target_table is None:
+        return []
+    out = []
+    for tr in target_table.find_all("tr"):
+        tds = tr.find_all("td")
+        if len(tds) < 5:
+            continue
+        area = _first_number(tds[2].get_text(separator=" ", strip=True))
+        if area is None:
+            continue
+        m_total = re.search(r"총\s*면적\s*([\d,]+(?:\.\d+)?)\s*㎡", tds[3].get_text(separator=" ", strip=True))
+        out.append({"kind": tds[1].get_text(separator=" ", strip=True), "area": area,
+                    "total": float(m_total.group(1).replace(",", "")) if m_total else None})
+    return out
+
+
+def select_parcel_areas_pa(areas, n_parcels):
+    """표 행 수가 필지(주소) 수와 같으면 그대로, 건물 행이 섞여 '토지' 행 수만 같으면 토지 행만 쓴다. 못 맞추면 None."""
+    if n_parcels < 2:
+        return None
+    if len(areas) == n_parcels:
+        return areas
+    land = [a for a in areas if str(a.get("kind", "")).startswith("토지")]
+    return land if len(land) == n_parcels else None
+
+
+def allocate_parcel_values_pa(data, areas, n_parcels):
+    """공매 다중 필지: 필지별 (면적, 감평가, 최저가). 공매 표에는 필지별 감정가가 없어 사건의 최저가·감평가를 면적 비율로 나눈다
+    (그래서 단가=최저가/면적은 사건 평균 그대로이고 면적만 필지별로 정확해진다). 면적 합이 사건 면적과 1% 넘게 다르면 None."""
+    sel = select_parcel_areas_pa(areas, n_parcels)
+    if not sel:
+        return None
+    total_area = sum(a["area"] for a in sel)
+    if total_area <= 0:
+        return None
+    case_area, case_min, case_apsl = data[5], data[8], data[9]
+    if isinstance(case_area, (int, float)) and case_area and abs(total_area - case_area) / case_area > 0.01:
+        return None
+
+    def split(total):
+        if not (isinstance(total, (int, float)) and total):
+            return [total] * n_parcels
+        parts, used = [], 0
+        for i, a in enumerate(sel):
+            v = int(total) - used if i == n_parcels - 1 else int(round(total * a["area"] / total_area))
+            used += v
+            parts.append(v)
+        return parts
+
+    mins, apsls = split(case_min), split(case_apsl)
+    return [(a["area"], apsls[i], mins[i]) for i, a in enumerate(sel)]
 
 
 def is_pa_share_parcel(share_col_text, remark_text=""):
@@ -2639,6 +2769,7 @@ def split_multi_parcel_address_pa(base_address, category=None):
 def fetch_detail_info_pa(driver, tid, chk_no, tot_no):
     detail_url = f"{SITE_BASE}/pa/paView.php?cltrNo={tid}&chkNo={chk_no}&TotNo={tot_no}"
     parcel_texts = []
+    parcel_areas = []
     notes_text = ""
     토지등기_요약 = ""
     지분여부 = ""
@@ -2648,10 +2779,11 @@ def fetch_detail_info_pa(driver, tid, chk_no, tot_no):
         time.sleep(random.uniform(*DETAIL_PAGE_DELAY))
         detail_handle, html = open_detail_tab(driver, detail_url, tid=tid)
         if not detail_handle:
-            return parcel_texts, notes_text, 토지등기_요약, 지분여부
+            return parcel_texts, notes_text, 토지등기_요약, 지분여부, parcel_areas
         print(f"  [{TYPE_B_LABEL}][tid={tid}] 상세페이지(브라우저 탭) 로드 완료, 길이 {len(html)}자")
         soup = BeautifulSoup(html, "html.parser")
 
+        parcel_areas = extract_parcel_areas_pa(soup)
         parcel_rows = extract_parcel_rows_pa(soup)
         if parcel_rows:
             is_jibun = any(is_pa_share_parcel(share, remark) for share, remark in parcel_rows)
@@ -2687,12 +2819,13 @@ def fetch_detail_info_pa(driver, tid, chk_no, tot_no):
     finally:
         close_detail_tab(driver, detail_handle, original_handle, tid=tid)
 
-    return parcel_texts, notes_text, 토지등기_요약, 지분여부
+    return parcel_texts, notes_text, 토지등기_요약, 지분여부, parcel_areas
 
 
 def fetch_detail_info(driver, session, tid, chk_no, tot_no, base_address):
     detail_url = f"{SITE_BASE}/ca/caView.php?tid={tid}&chkNo={chk_no}&TotNo={tot_no}"
     parcel_addresses = []
+    parcel_details = []
     notes_text = ""
     토지등기_요약 = ""
     지분여부 = ""
@@ -2702,13 +2835,14 @@ def fetch_detail_info(driver, session, tid, chk_no, tot_no, base_address):
         time.sleep(random.uniform(*DETAIL_PAGE_DELAY))
         detail_handle, html = open_detail_tab(driver, detail_url, tid=tid)
         if not detail_handle:
-            return parcel_addresses, notes_text, 토지등기_요약, 지분여부
+            return parcel_addresses, notes_text, 토지등기_요약, 지분여부, parcel_details
         print(f"  [tid={tid}] 상세페이지(브라우저 탭) 로드 완료, 길이 {len(html)}자")
         soup = BeautifulSoup(html, "html.parser")
 
         parcel_texts = extract_parcel_texts(soup)
         if parcel_texts:
             parcel_addresses = [build_full_parcel_address(base_address, p) for p in parcel_texts]
+            parcel_details = extract_parcel_details(soup)
         else:
             print(f"  [tid={tid}] '매각 물건 현황' 표에서 필지 정보를 찾지 못했습니다.")
 
@@ -2744,7 +2878,7 @@ def fetch_detail_info(driver, session, tid, chk_no, tot_no, base_address):
     finally:
         close_detail_tab(driver, detail_handle, original_handle, tid=tid)
 
-    return parcel_addresses, notes_text, 토지등기_요약, 지분여부
+    return parcel_addresses, notes_text, 토지등기_요약, 지분여부, parcel_details
 
 
 def click_page_number(driver, target_page):
@@ -3035,9 +3169,9 @@ def main():
 
                         needs_detail = (tid in share_tids_ca) or is_multi_parcel(base_address)
 
-                        parcel_addrs, 등기요약 = [], ""
+                        parcel_addrs, 등기요약, parcel_details = [], "", []
                         if FETCH_DETAIL_DOCS and needs_detail and doc_session is not None:
-                            parcel_addrs, notes_text, 등기요약, 지분여부_상세 = fetch_detail_info(
+                            parcel_addrs, notes_text, 등기요약, 지분여부_상세, parcel_details = fetch_detail_info(
                                 driver, doc_session, tid, chk_no, tot_no, base_address
                             )
                             if 지분여부_상세:
@@ -3057,9 +3191,15 @@ def main():
                         note_parcel_shortfall("A", TYPE_A_LABEL, tid, 사건번호_key, base_address, parcel_addrs)
                         total_new_count += 1
                         if len(parcel_addrs) >= 2:
-                            for addr in parcel_addrs:
+                            # 2026-11-28: 필지별 면적·감평가·최저가(비례)를 넣는다. 못 맞추면 예전처럼 사건 값을 복사한다
+                            parcel_values = allocate_parcel_values(data, parcel_details, len(parcel_addrs))
+                            if parcel_values is None:
+                                print(f"  [tid={tid}] 필지별 면적·감정가를 표에서 맞추지 못해 사건 값을 그대로 씁니다")
+                            for parcel_idx, addr in enumerate(parcel_addrs):
                                 row_data = list(data)
                                 row_data[14] = addr
+                                if parcel_values is not None:
+                                    row_data[5], row_data[9], row_data[8] = parcel_values[parcel_idx]
                                 log_row(row_data)
                                 append_row_with_format(sheet, row_data, 등기요약)
                         else:
@@ -3235,9 +3375,13 @@ def main():
                                         base_address, category=data[4]
                                     )
                                     등기요약 = ""
+                                    parcel_areas_pa = []
+                                    if FETCH_DETAIL_DOCS and not needs_detail_pa and len(parcel_addrs) >= 2:
+                                        # 2026-11-28: 지분이 아니어도 필지가 둘 이상이면 상세 표에서 필지별 면적을 읽는다(주소·참고사항·지분여부는 예전 그대로)
+                                        _, _, _, _, parcel_areas_pa = fetch_detail_info_pa(driver, tid, chk_no, tot_no)
 
                                     if FETCH_DETAIL_DOCS and needs_detail_pa:
-                                        parcel_texts_raw, notes_text, 등기요약, 지분여부_상세 = \
+                                        parcel_texts_raw, notes_text, 등기요약, 지분여부_상세, parcel_areas_pa = \
                                             fetch_detail_info_pa(driver, tid, chk_no, tot_no)
                                         table_addrs = build_pa_parcel_addresses(
                                             base_address, parcel_texts_raw, category=data[4]
@@ -3257,9 +3401,14 @@ def main():
                                     note_parcel_shortfall("B", TYPE_B_LABEL, tid, 사건번호_key, base_address, parcel_addrs)
                                     total_new_count += 1
                                     if len(parcel_addrs) >= 2:
-                                        for addr in parcel_addrs:
+                                        parcel_values = allocate_parcel_values_pa(data, parcel_areas_pa, len(parcel_addrs))
+                                        if parcel_values is None:
+                                            print(f"  [tid={tid}] 필지별 면적을 표에서 맞추지 못해 사건 값을 그대로 씁니다")
+                                        for parcel_idx, addr in enumerate(parcel_addrs):
                                             row_data = list(data)
                                             row_data[14] = addr
+                                            if parcel_values is not None:
+                                                row_data[5], row_data[9], row_data[8] = parcel_values[parcel_idx]
                                             log_row(row_data)
                                             append_row_with_format(sheet, row_data, 등기요약)
                                     else:
