@@ -110,12 +110,15 @@ def preview(poly5186, path, page_img=None, contour=None):
         c = p4.centroid
         half = max(300, math.sqrt(poly5186.area) * 0.9)
         S, x0, y0, res, z, ok = vworld.satellite_mosaic(c.x, c.y, half, max(1.0, half / 450), max_tiles=80)
-        pts = []
-        for lon, lat in p4.exterior.coords:
-            X, Y = vworld.ll2merc(lon, lat); pts.append(((X - x0) / res, (y0 - Y) / res))
+        rings_px = []
+        for g in getattr(p4, "geoms", [p4]):       # MultiPolygon(본 구역 + 섬)도 모두
+            pts = []
+            for lon, lat in g.exterior.coords:
+                X, Y = vworld.ll2merc(lon, lat); pts.append(((X - x0) / res, (y0 - Y) / res))
+            rings_px.append(np.int32(pts))
         img = S[:, :, ::-1].copy()
-        cv2.polylines(img, [np.int32(pts)], True, (255, 0, 255), 3)
-        P = np.int32(pts); bx0, by0 = np.maximum(P.min(0) - 80, 0); bx1, by1 = P.max(0) + 80
+        cv2.polylines(img, rings_px, True, (255, 0, 255), 3)
+        P = np.vstack(rings_px); bx0, by0 = np.maximum(P.min(0) - 80, 0); bx1, by1 = P.max(0) + 80
         img = img[by0:by1, bx0:bx1]
         k = min(1.0, 1100 / max(img.shape[:2]))
         cv2.imwrite(str(path), cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 80])

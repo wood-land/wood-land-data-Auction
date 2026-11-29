@@ -68,18 +68,19 @@ def apply_one(cd, points_path, state, force=False):
     for sx, sy, X, Y in pts:
         X5, Y5 = tr(X, Y)
         pairs.append((sx / k, sy / k, X5, Y5))             # PNG px -> 쪽 px
-    contour = np.array(req["contour_page_px"], float)
+    rings = figure.rings_of(req["contour_page_px"])      # 고리 하나 또는 여러 개(본 구역 + 떨어진 섬)
     plan = req.get("plan_m2")
     fixed = None
     if len(pairs) == 1:
         # 쪽 px 하나의 지상 길이: 계획면적 / 경계 폴리곤 px 면적
         import cv2
-        a_px = cv2.contourArea(contour.astype(np.float32))
+        a_px = sum(cv2.contourArea(r.astype(np.float32)) for r in rings)
         fixed = math.sqrt(plan / a_px) if plan else None
         if fixed is None:
             raise Rejected("점이 1개인데 계획면적이 없어 축척을 정할 수 없음 - 점을 2개 이상 찍어 주세요")
     A, res = manual.fit_similarity(pairs, fixed)
-    poly = R.to5186(A, contour, 5186)
+    from shapely.ops import unary_union
+    poly = unary_union([R.to5186(A, r, 5186) for r in rings])
     diff = (poly.area / plan - 1) * 100 if plan else None
     scale = float(np.hypot(A[0, 0], A[1, 0]))
     print(f"  {cd}: 기준점 {len(pairs)}개 / 잔차 {['%.1f' % r for r in res]} m / 축척 {scale:.3f} m/px / 면적 {poly.area:.0f}㎡"
@@ -104,7 +105,7 @@ def apply_one(cd, points_path, state, force=False):
                  "georef": f"수동 지리참조 {len(pairs)}점(잔차 최대 {max(res):.1f}m)", "grade": "C",
                  "src": f"{old.get('file', '')} {(req.get('page') or 0) + 1}쪽"})
     page_img = R_img(cd, req)
-    fig_png = figure.write_site_png(page_img, contour, A, 5186, store.DATA / "figures" / f"{cd}_site.png") if page_img is not None else None
+    fig_png = figure.write_site_png(page_img, rings, A, 5186, store.DATA / "figures" / f"{cd}_site.png") if page_img is not None else None
     if fig_png:
         meta["figure_png"] = f"figures/{cd}_site.png"
     from shapely.ops import transform

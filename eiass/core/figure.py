@@ -16,12 +16,19 @@ WKT = {
 }
 
 
+def rings_of(contour):
+    """경계 윤곽 -> 고리 목록. contour 는 고리 하나 [[x, y], ...] 또는 고리 여러 개 [[[x, y], ...], ...](본 구역 + 떨어진 섬 등)."""
+    if isinstance(contour, (list, tuple)) and len(contour) and np.ndim(contour[0]) == 2:
+        return [np.asarray(r, float) for r in contour]
+    return [np.asarray(contour, float)]
+
+
 def write_site_png(img_rgb, contour, A, crs, path, margin=6):
     """img_rgb: 쪽 그림, contour: 사업지구 경계(쪽 px), A: 쪽 px -> crs 2x3, path: .png (같은 이름 .pgw/.prj 도 쓴다).
     반환: 지상 크기(가로m, 세로m) 또는 None"""
     H, W = img_rgb.shape[:2]
     m = np.zeros((H, W), np.uint8)
-    cv2.fillPoly(m, [np.int32(np.round(contour))], 255)
+    cv2.fillPoly(m, [np.int32(np.round(r)) for r in rings_of(contour)], 255)
     k = 2 * margin + 1
     m = cv2.GaussianBlur(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))), (0, 0), 1.2)   # 경계선이 잘리지 않게
     ys, xs = np.nonzero(m > 0)
