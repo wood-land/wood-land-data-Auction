@@ -2,8 +2,8 @@ name: auction-weekly
 
 on:
   schedule:
-    # 금요일 새벽 1시(KST) = 목요일 16:00 UTC → type_a 5시간 작업
-    - cron: "0 16 * * 4"
+    # 금요일 새벽 2시(KST) = 목요일 17:00 UTC → type_a 5시간 작업 (2026-11-30 사용자 지시: 새벽 1시 → 2시)
+    - cron: "0 17 * * 4"
     # 토요일 새벽 2시(KST) = 금요일 17:00 UTC → both: 먼저 type_a 보충(금요일에 마감으로 못 끝낸 물건만
     # 이어서 수집, 이미 저장된 물건은 건너뜀) 후 type_b 수집. type_b는 약 130분이라 320분 슬롯에 여유가 있다.
     - cron: "0 17 * * 5"
@@ -69,11 +69,11 @@ jobs:
         run: |
           # 수동 실행(workflow_dispatch)이면 사람이 고른 값을 그대로 쓴다.
           # 예약 실행(schedule)이면 어느 cron이 트리거했는지로 자동 결정한다:
-          #   목요일 16:00 UTC(=한국시간 금 새벽 1시) 트리거 -> type_a
+          #   목요일 17:00 UTC(=한국시간 금 새벽 2시) 트리거 -> type_a
           #   금요일 17:00 UTC(=한국시간 토 새벽 2시) 트리거 -> both (type_a 보충 + type_b)
           if [ -n "${{ github.event.inputs.collect_mode }}" ]; then
             echo "mode=${{ github.event.inputs.collect_mode }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "0 16 * * 4" ]; then
+          elif [ "${{ github.event.schedule }}" = "0 17 * * 4" ]; then
             echo "mode=type_a" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "0 17 * * 5" ]; then
             echo "mode=both" >> "$GITHUB_OUTPUT"
@@ -105,7 +105,7 @@ jobs:
           RUN_DEADLINE_MINUTES: "320"
           # 목요일 예약 실행(type_a)은 320분 안에 다 못 끝나는 것이 정상이고 토요일 실행(both)이 이어서 마무리한다.
           # 그 실행에서만 "마감 때문에 미완료"를 실패(빨간 X) 대신 경고로 처리한다(그 밖의 문제는 그대로 실패).
-          PARTIAL_OK_IF_DEADLINE: ${{ (github.event.schedule == '0 16 * * 4' && '1') || '' }}
+          PARTIAL_OK_IF_DEADLINE: ${{ (github.event.schedule == '0 17 * * 4' && '1') || '' }}
         run: python crawler.py
 
       - name: 결과 파일을 실행 기록에 첨부 (백업용)
