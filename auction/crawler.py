@@ -81,6 +81,16 @@ MAX_RECOLLECT_ATTEMPTS = 2  # 사이트 총 건수보다 스캔 건수가 부족
 # 이 재시도 한도를 넘기면 그때는 정말로 끝난 것으로 보고 다음 단계로 넘어간다.
 PAGE_STALE_RETRY_LIMIT = 3
 
+
+def stale_page_needs_retry(page_stale_count, retries, limit=None):
+    """한 페이지에서 일부라도 일시적 오류(stale)로 추출에 실패했고 아직 재시도 횟수가 남았으면 True(같은 페이지를 다시 읽는다)."""
+    return page_stale_count > 0 and retries < (PAGE_STALE_RETRY_LIMIT if limit is None else limit)
+
+
+def page_has_no_data(extracted, seen, page_num):
+    """2쪽 이후 페이지에서 새로 추출한 것도, 이미 처리한 것도 없으면 목록의 끝. 이미 처리한 물건만 있는 페이지(재훑기)는 끝이 아니다."""
+    return extracted == 0 and seen == 0 and page_num > 1
+
 # (2026-09-19) 워크플로우 timeout-minutes에 걸려 "실행" 단계가 강제 취소되면 main()의 finally
 # (=임시 배치 탭 -> 공유 주차 탭 병합)까지 도달하지 못해 그 실행의 데이터가 임시 배치 탭에만
 # 남고, 12시간 뒤 다음 실행이 그 탭을 방치 탭으로 보고 삭제해버리는 사고가 있었다(금요일 데이터
@@ -3131,6 +3141,7 @@ def main():
                 tot_no = len(rows)
                 page_extracted_count = 0
                 page_stale_count = 0
+                page_seen_count = 0   # 이미 처리한 물건(재훑기·같은 페이지 다시 읽기에서 건너뛴 것) - '데이터 없음'으로 오판하지 않기 위해 센다
                 for chk_no, row in enumerate(rows, start=1):
                     check_run_deadline()
                     tid = None
@@ -3138,6 +3149,7 @@ def main():
                     try:
                         tid = row.get_attribute("data-tid")
                         if tid in seen_tids:
+                            page_seen_count += 1
                             continue
                         seen_tids.add(tid)
                         if len(seen_tids) % PROGRESS_EVERY == 0:
@@ -3234,17 +3246,20 @@ def main():
                 # 페이지"가 아니라 일시적 오류일 가능성이 높다 - 같은 페이지를 다시 읽는다
                 # (페이지를 넘기지 않음). 진짜로 데이터가 없는 마지막 페이지는 위에서 이미
                 # `if not rows` 로 걸러진다.
-                if page_extracted_count == 0 and page_stale_count >= tot_no > 0 and \
-                        page_stale_retry < PAGE_STALE_RETRY_LIMIT:
+                # (2026-11-30) 전부가 아니라 일부만 stale 이어도 그 페이지를 다시 읽는다. 이미 처리한 물건은 건너뛰고 놓친 것만 채운다.
+                # 예전에는 전부 실패한 페이지만 다시 읽어서, 81건이 stale 로 빠진 페이지(W48 41쪽)는 그대로 넘어가 물건이 통째로 누락됐다.
+                if stale_page_needs_retry(page_stale_count, page_stale_retry):
                     page_stale_retry += 1
                     stat_inc("page_retry")
-                    print(f"[재시도] {page_num} 페이지의 항목이 전부 일시적 오류(stale)로 추출 실패해 "
+                    print(f"[재시도] {page_num} 페이지에서 {page_stale_count}건이 일시적 오류(stale)로 추출 실패해 "
                           f"같은 페이지를 다시 읽습니다 ({page_stale_retry}/{PAGE_STALE_RETRY_LIMIT}회차)...")
                     time.sleep(1.5)
                     continue
                 page_stale_retry = 0
 
-                if page_extracted_count == 0 and page_num > 1:
+                # (2026-11-30) 이미 처리한 물건뿐인 페이지(재훑기)는 끝이 아니다. 예전에는 '추출된 데이터가 없다'며 2쪽에서 재훑기가 끝나
+                # 놓친 물건을 한 건도 못 채웠다(W48: 8,958건 중 8,824건에서 멈춤).
+                if page_has_no_data(page_extracted_count, page_seen_count, page_num):
                     if page_stale_count >= tot_no > 0:
                         # 전부 stale로 실패(재시도 한도 초과)한 페이지는 끝이 아니므로 다음 페이지로 진행한다
                         print(f"[경고] {page_num} 페이지 전체가 stale로 실패했지만 끝이 아니므로 다음 페이지로 넘어갑니다.")
@@ -3330,6 +3345,7 @@ def main():
                             tot_no = len(rows)
                             page_extracted_count = 0
                             page_stale_count = 0
+                            page_seen_count = 0
                             for chk_no, row in enumerate(rows, start=1):
                                 check_run_deadline()
                                 tid = None
@@ -3340,6 +3356,7 @@ def main():
                                         cat_seen_tids.add(tid)
                                         pa_tid_categories.setdefault(tid, set()).add(prptdvsn_label)
                                     if tid in seen_tids_pa:
+                                        page_seen_count += 1
                                         continue
                                     seen_tids_pa.add(tid)
                                     if len(seen_tids_pa) % PROGRESS_EVERY == 0:
@@ -3432,18 +3449,17 @@ def main():
                                     print(f"[{TYPE_B_LABEL}/{prptdvsn_label}][tid={tid}] 이 물건 처리 중 오류가 발생해 건너뜁니다: {e}")
                                     continue
 
-                            if page_extracted_count == 0 and page_stale_count >= tot_no > 0 and \
-                                    pa_page_stale_retry < PAGE_STALE_RETRY_LIMIT:
+                            if stale_page_needs_retry(page_stale_count, pa_page_stale_retry):
                                 pa_page_stale_retry += 1
                                 stat_inc("page_retry")
-                                print(f"[재시도][{TYPE_B_LABEL}/{prptdvsn_label}] {pa_page_num} 페이지의 항목이 "
-                                      f"전부 일시적 오류(stale)로 추출 실패해 같은 페이지를 다시 읽습니다 "
+                                print(f"[재시도][{TYPE_B_LABEL}/{prptdvsn_label}] {pa_page_num} 페이지에서 {page_stale_count}건이 "
+                                      f"일시적 오류(stale)로 추출 실패해 같은 페이지를 다시 읽습니다 "
                                       f"({pa_page_stale_retry}/{PAGE_STALE_RETRY_LIMIT}회차)...")
                                 time.sleep(1.5)
                                 continue
                             pa_page_stale_retry = 0
 
-                            if page_extracted_count == 0 and pa_page_num > 1:
+                            if page_has_no_data(page_extracted_count, page_seen_count, pa_page_num):
                                 if page_stale_count >= tot_no > 0:
                                     # 전부 stale로 실패(재시도 한도 초과)한 페이지는 끝이 아니므로 다음 페이지로 진행한다
                                     print(f"[경고][{TYPE_B_LABEL}/{prptdvsn_label}] {pa_page_num} 페이지 전체가 stale로 "
