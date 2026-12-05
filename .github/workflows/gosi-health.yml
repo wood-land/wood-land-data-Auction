@@ -1,0 +1,37 @@
+name: gosi-health
+
+# 고시공고 수집이 멈췄는지 매일 확인한다. 문제가 있으면 이 워크플로가 실패해 GitHub 이 이메일로 알려 준다.
+# 2026-11-29 ~ 12-04 예약 실행이 매일 실패했는데 일주일 가까이 알아차리지 못했다.
+# 읽기 전용: 저장소·DB 에 아무것도 쓰지 않는다.
+on:
+  schedule:
+    - cron: "0 20 * * *"   # 05:00 KST (그날 수집 전에 전날까지의 상태를 본다)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout private DB repo -> gosi/data/
+        uses: actions/checkout@v4
+        with:
+          repository: wood-land/wood-land-data-db
+          token: ${{ secrets.GOSI_DB_TOKEN }}
+          path: gosi/data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check collection health
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow collect-gosigongo.yml --event schedule --status completed --limit 1 --json databaseId --jq '.[0].databaseId')
+          args=""
+          if [ -n "$id" ]; then gh run view "$id" --repo "$GITHUB_REPOSITORY" --json url,jobs > /tmp/last_run.json; args="--runs /tmp/last_run.json"; fi
+          python gosi/check_health.py gosi/data/gosi $args
