@@ -14,7 +14,6 @@ import argparse
 import datetime as dt
 import os
 import queue
-import subprocess
 import sys
 import tempfile
 import threading
@@ -33,6 +32,7 @@ from core.pnu import PnuResolver  # noqa: E402
 from core.run_log import LOG  # noqa: E402
 from core.board_crawler import run_city  # noqa: E402
 from core.blocked_sites import should_run  # noqa: E402
+from core.db_push import push_file  # noqa: E402
 from core import preflight as PF  # noqa: E402
 import run_gazette as G  # noqa: E402
 from run_gosigongo import discover_provinces  # noqa: E402
@@ -199,24 +199,11 @@ def checkpoint(con, force=False):
     try:
         con.commit()
         dbfile = next(r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main")
-        d = os.path.dirname(dbfile)
-
-        def git(*args, timeout=180):
-            return subprocess.run(["git", "-C", d, "-c", "user.name=github-actions[bot]", "-c",
-                                   "user.email=41898282+github-actions[bot]@users.noreply.github.com", *args],
-                                  capture_output=True, text=True, timeout=timeout)
-
         LOG.flush_sheets()  # 지금까지 쌓인 로그를 시트에 먼저 보낸다(이미 보낸 행은 다시 보내지 않는다)
-        git("add", dbfile)
-        if git("diff", "--cached", "--quiet").returncode == 0:
-            return
-        git("commit", "-m", f"chore(gosi): {LOG.region} 수집 중간 저장 ({dt.datetime.now(dt.timezone.utc):%F %H:%M} UTC)")
-        for _ in range(3):
-            if git("pull", "--rebase", "--autostash").returncode == 0 and git("push").returncode == 0:
-                print("[중간 저장] DB 를 저장소에 올렸습니다", flush=True)
-                return
-            time.sleep(5)
-        print("[경고] 중간 저장 push 실패(수집은 계속)", flush=True)
+        # 작업 폴더를 바꾸지 않고 올린다(pull --rebase 는 열려 있는 DB 파일을 갈아치워 수집이 죽는다: core/db_push.py)
+        if push_file(dbfile, f"chore(gosi): {LOG.region} 수집 중간 저장 ({dt.datetime.now(dt.timezone.utc):%F %H:%M} UTC)",
+                     tries=3):
+            print("[중간 저장] DB 를 저장소에 올렸습니다", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[경고] 중간 저장 실패: {type(e).__name__}: {str(e)[:150]}", flush=True)
 

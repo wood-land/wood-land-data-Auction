@@ -156,19 +156,10 @@ jobs:
         env:
           REGION: ${{ matrix.region }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           [ -f "gosi/${REGION}.sqlite" ] || { echo "DB 없음"; exit 0; }
-          git add "gosi/${REGION}.sqlite"
-          if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
-          git commit -m "chore(gosi): ${REGION} 고시공고/공보 수집 결과 갱신 ($(date -u +%F))"
           echo "DB 저장소 크기: $(git count-objects -vH | grep size-pack) / DB 파일: $(du -sh "gosi/${REGION}.sqlite" | cut -f1)"  # 1GB 가까워지는지 지켜보는 용도
-          # 지역마다 다른 파일이라 충돌은 없지만, 동시에 푸시하면 거절될 수 있어 재시도한다
-          for i in 1 2 3 4 5 6; do
-            git pull --rebase origin "$(git rev-parse --abbrev-ref HEAD)" && git push && exit 0
-            sleep $((RANDOM % 10 + 5))
-          done
-          echo "::error::push 실패"; exit 1
+          # 지역마다 다른 파일이라, 원격 최신 커밋 위에 이 파일만 올린다(동시 push 거절은 안에서 재시도)
+          python ../core/db_push.py "gosi/${REGION}.sqlite" "chore(gosi): ${REGION} 고시공고/공보 수집 결과 갱신 ($(date -u +%F))"
 
       - name: Retry ${{ matrix.region }} on a new runner (러너 IP 차단 의심)
         if: steps.collect.outputs.retry == '1'
