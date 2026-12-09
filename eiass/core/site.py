@@ -123,6 +123,12 @@ def parse_plan_area(texts):
     후보: '사업면적/사업규모/전체면적 : 243,774㎡'(A) 와 토지이용계획 표의 '합 계 243,774'(B).
     A·B 양쪽에 나오는 값 -> B(표 합계, 가장 자주) -> A 순서로 고른다."""
     A, B = [], []
+    # 사업 개요의 '위 치 : ... 면 적 : 236,094㎡' 는 사업 전체 면적이다. 표의 '합 계' 는 주택 부지처럼 일부만 더한 값일 수 있어 이쪽이 먼저다
+    H = [int(m.group(1).replace(",", "")) for t in texts
+         for m in re.finditer(r"위\s*치[\s\S]{0,100}?면\s*적\s*[:：]\s*([\d,]{5,})\s*(?:㎡|m2|m²)", t)]
+    H = [v for v in H if 1000 < v < 2_000_000_000]
+    if H:
+        return max(set(H), key=H.count)
     for t in texts:
         for m in re.finditer(r"(사\s*업\s*면\s*적|사\s*업\s*규\s*모|전\s*체\s*면\s*적|총\s*면\s*적|계\s*획\s*면\s*적)[^0-9]{0,25}([\d,]{5,})", t):
             A.append(int(m.group(2).replace(",", "")))
