@@ -17,6 +17,14 @@ class KeywordsTest(unittest.TestCase):
     def test_sonsil_bosang_is_a_keyword(self):
         self.assertIn("손실보상", DEFAULT_KEYWORDS)
 
+    def test_silsi_gyehoek_is_a_keyword(self):
+        """2026-12-11: 실시계획 열람공고(광주 남구·세종)가 어느 키워드에도 안 걸렸다."""
+        from core.board_crawler import matched_keywords, matches_blacklist
+        for t in ("광주도시계획시설(도로)사업 실시계획(변경)인가를 위한 사전열람공고(중로3-1호선)",
+                  "도시계획시설(공원)사업 실시계획 열람공고(청춘공원 및 농촌테마공원)"):
+            self.assertTrue(matched_keywords(t, DEFAULT_KEYWORDS), t)
+            self.assertFalse(matches_blacklist(t, DEFAULT_BLACKLIST), t)
+
     def test_keyword_not_blocked_by_blacklist(self):
         title = "OO도로 개설공사 손실보상 협의 공고"
         self.assertTrue(any(k in title for k in DEFAULT_KEYWORDS))
