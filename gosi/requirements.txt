@@ -8,3 +8,4 @@ xlrd
 pypdfium2
 pillow
 google-auth
+msoffcrypto-tool

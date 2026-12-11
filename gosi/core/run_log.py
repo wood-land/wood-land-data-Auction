@@ -45,6 +45,8 @@ DOC_HINTS = {
                 "HTTP 상태/타임아웃 확인. 400·403 이면 Referer(상세 URL)·쿠키 필요, 404 이면 게시물 만료. 어댑터의 download_attachment 점검"),
     "UNSUPPORTED": ("지원하지 않는 첨부 형식",
                     "구버전 .hwp/이미지는 표 추출 불가: core/hwp_text.py 또는 OCR(synap 미리보기) 경로 검토, 급하면 수동 확인"),
+    "ENCRYPTED": ("암호·배포용 문서라 못 읽음",
+                  "엑셀은 파일명의 암호(pw=1, 비번 1111 등)로 푼다. 파일명에 암호가 없거나 틀리면 이 코드. 한글(.hwp) 암호·배포용 문서는 아직 못 읽는다"),
     "PARSE_ERROR": ("첨부 해석 중 예외", "상세 컬럼의 예외 메시지 확인. 파일이 손상/암호화됐거나 라이브러리 미설치(pdfplumber/openpyxl)일 수 있다"),
     "ZERO_ROWS": ("표·본문에서 지번을 못 찾음",
                   "표 머리글이 COLUMN_RULES 에 없거나 이미지(스캔) PDF 일 수 있다. 첨부를 직접 열어 지번 열 이름 확인 후 core/jose_extractor.py 의 COLUMN_RULES 보강"),

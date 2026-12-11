@@ -1440,6 +1440,24 @@ class Regions:
         rows, _ = self.rows_from_text_A(t)
         if not rows:
             rows = self.rows_from_text_B(t)
+        if not rows:
+            rows = self.rows_from_text_C(t)
+        return rows
+
+    def rows_from_text_C(self, text):
+        """규칙 C: '소재지 한 줄 + 지번만 나열 + [ 총N필지 ]' (보상계획 공고문의 보상대상 칸).
+        예(인천도시공사 푸른송도배수지 2026-12-09): '토지 인천광역시 연수구 동춘동 559-11 559-49 … 산70-4 [ 총10필지 ]'.
+        금액·기간 숫자를 지번으로 잘못 읽지 않도록, 읽은 지번 수가 문서에 적힌 '총 N필지'와 같을 때만 쓴다."""
+        rows = []
+        for m in _LIST_TOTAL_RE.finditer(text):
+            jibuns = [re.sub(r"\s", "", j) for j in re.findall(r"산?\s?\d{1,5}(?:-\d{1,5})?", m.group("lst"))]
+            jibuns = [j for j in jibuns if not re.fullmatch(r"산?0+(-0+)?", j)]
+            if not jibuns or len(jibuns) != int(m.group("n")):
+                continue
+            region = re.sub(r"\s+", " ", m.group("region")).strip()
+            for jb in jibuns:
+                rows.append({"sojaeji": region, "jibun_incl": jb, "jibun_orig": jb, "jimok": "", "area_incl": "",
+                             "area_orig": "", "owner_type": "", "remark": f"본문 지번 목록(총{m.group('n')}필지)"})
         return rows
 
 
@@ -1636,6 +1654,58 @@ def _legacy_hwp_text(data):
         return ""
 
 
+# 규칙 C(rows_from_text_C): 시군구까지 적힌 소재지 + 지번 나열 + '총 N필지'. 지번 사이 구분은 공백·쉼표·가운뎃점.
+_LIST_TOTAL_RE = re.compile(
+    r"(?P<region>(?:[가-힣]+(?:특별시|광역시|특별자치시|특별자치도|도)\s+)?[가-힣]{1,6}[시군구](?:\s+[가-힣]{1,6}구)?"
+    r"(?:\s+[가-힣]{1,6}[읍면])?\s+[가-힣0-9]{1,8}[동리가])"
+    r"\s+(?P<lst>(?:산?\s?\d{1,5}(?:-\d{1,5})?(?:\s*[,·]\s*|\s+)){1,300})"
+    r"[\[(（]?\s*총\s*(?P<n>\d{1,4})\s*필지")
+
+
+# 파일명에 적힌 열기 암호(사용자 규칙 2026-12-11: 파일명에 pw 관련 숫자가 있으면 그것이 암호다).
+# 예: '공고 목록(pw=1) 수영강.xlsx'(한국부동산원 2026-12-10), '토지조서(비번 1111).xlsx', '조서_암호0000.xlsx'
+_FILENAME_PW_RE = re.compile(r"(?:pw|pwd|passwd|password|비번|비밀번호|암호)\s*[=:：]?\s*([A-Za-z0-9]+)", re.I)
+
+
+def filename_passwords(filename):
+    """파일명에서 암호 후보를 순서대로 뽑는다(없으면 [])."""
+    out = []
+    for m in _FILENAME_PW_RE.finditer(filename or ""):
+        if m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def decrypt_office_file(data, ext, filename):
+    """암호가 걸린 엑셀(.xlsx/.xlsm/.xls)이면 파일명에 적힌 암호로 풀어 (풀린 바이트, '') 를 돌려준다.
+    암호가 없는 파일은 (data, '') 그대로. 풀지 못하면 (data, 이유) — 호출하는 쪽이 ENCRYPTED 로 기록한다."""
+    if (ext or "").lower() not in ("xlsx", "xlsm", "xls") or not data.startswith(_OLE_SIGNATURE):
+        return data, ""
+    try:
+        import msoffcrypto
+    except ImportError:
+        return data, "암호 걸린 엑셀인데 msoffcrypto-tool 패키지가 없음(pip install -r requirements.txt)"
+    try:
+        office = msoffcrypto.OfficeFile(io.BytesIO(data))
+        if not office.is_encrypted():
+            return data, ""
+    except Exception:  # 엑셀(OLE)이지만 암호 정보를 읽을 수 없는 파일 - 원래대로 처리
+        return data, ""
+    pws = filename_passwords(filename)
+    if not pws:
+        return data, "암호 걸린 엑셀인데 파일명에 암호(pw=…)가 없음"
+    for pw in pws:
+        try:
+            office = msoffcrypto.OfficeFile(io.BytesIO(data))
+            office.load_key(password=pw)
+            out = io.BytesIO()
+            office.decrypt(out)
+            return out.getvalue(), ""
+        except Exception:
+            continue
+    return data, f"암호 걸린 엑셀: 파일명의 암호 {len(pws)}개로 풀리지 않음"
+
+
 def not_a_document(data):
     """첨부로 받았는데 문서가 아니라 오류·이동 안내 페이지(HTML/스크립트/공백)인 경우 — 통영시·해운대구 첨부에서 실제로 나옴(2026-10-27~29)."""
     head = data[:600].lstrip(b"\r\n\t \x00").lower()
@@ -1729,8 +1799,12 @@ def extract_from_attachment(data, ext, filename, title, regions, site_name="", c
     if FORM_FILENAME_RE.search(filename or "") and "조서" not in (filename or ""):
         rep["code"], rep["detail"] = "FORM", "의견서·신청서 등 양식 첨부(필지 목록 아님)라 읽지 않음"
         return []
+    data, enc_note = decrypt_office_file(data, ext, filename)
+    if enc_note:
+        rep["code"], rep["detail"] = "ENCRYPTED", enc_note
+        return []
     nonland_file = bool(NON_LAND_FILENAME_RE.search(filename or "")) and "조서" not in (filename or "")
-    bid_title = bool(BID_TITLE_RE.search(title or "")) and "조서" not in (filename or "")
+    bid_title =bool(BID_TITLE_RE.search(title or "")) and "조서" not in (filename or "")
     if nonland_file or bid_title:
         # 입찰·견적·제안서·용역 공고: 문서가 '공사현장: …리 255-9번지', '(고아읍 관심리 557-3)' 처럼 위치를 지번까지 정확히 적었으면
         # 그 지번만 읽고 표는 읽지 않는다. 표 전체를 필지 목록으로 읽으면 금액·기간 숫자가 지번으로 잡히는 쓰레기 행이 생긴다
@@ -1753,6 +1827,9 @@ def extract_from_attachment(data, ext, filename, title, regions, site_name="", c
             rep["code"], rep["detail"] = "NOT_LAND", "입찰·설계·계약 서류(필지 목록 아님)라 읽지 않음"
             return []
     legacy_hwp = _is_legacy_hwp(ext, data)
+    if legacy_hwp and not _legacy_hwp_text(data):
+        rep["code"], rep["detail"] = "ENCRYPTED", "구버전 한글 문서인데 본문을 읽을 수 없음(암호·배포용 문서이거나 본문 없음)"
+        return []
     grids = [] if legacy_hwp else local_grids(ext, data)  # 구버전 한글은 표를 못 읽으니 본문 텍스트 규칙으로 읽는다
     if grids is None:
         rep["code"], rep["detail"] = "UNSUPPORTED", f"형식 {ext} 을(를) 표로 읽을 수 없음(또는 확장자와 실제 형식 불일치)"

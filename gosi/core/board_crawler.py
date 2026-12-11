@@ -29,8 +29,9 @@ from .ai_extract import AI_DOC
 from .run_log import LOG
 from .sqlite_store import post_key
 
-# hwpx/docx/xlsx/xls/pdf 는 core.jose_extractor 가 직접 읽는다. 옛 이진 .hwp 는 지원하지 않는다.
-JOSE_SUPPORTED_EXT = {"hwpx", "xlsx", "xlsm", "xls", "docx", "pdf"}
+# hwpx/docx/xlsx/xls/pdf 는 core.jose_extractor 가 직접 읽는다. 옛 이진 .hwp 는 표는 못 읽고 본문 글자로 읽는다
+# (2026-12-11: 인천도시공사 '푸른송도배수지 보상계획' 처럼 첨부가 .hwp 하나뿐인 공고가 0필지로 빠졌다. 암호·배포용은 ENCRYPTED 로 기록).
+JOSE_SUPPORTED_EXT = {"hwpx", "hwp", "xlsx", "xlsm", "xls", "docx", "pdf"}
 # 안전장치: 어댑터가 날짜를 못 읽는 사이트(형식이 다르거나 구조가 안 맞음)를 만나면
 # cutoff 판정이 걸리지 않아 게시판 전체를 끝까지 훑을 수 있다. 그런 사이트는 실제로는
 # 코드를 고쳐야 하는 신호이지, 계속 요청을 보내야 할 이유가 아니다 (law.md 서버 부하 배려).
@@ -114,9 +115,9 @@ def download_jose_rows(session, adapter, attachments, title, crawled_at, city: C
                     continue
     for att in attachments:
         if att["ext"] not in JOSE_SUPPORTED_EXT:
-            if att["ext"] in ("hwp", "hwpml"):
+            if att["ext"] == "hwpml":
                 LOG.doc(city.city, "고시공고", title, detail_url, att["name"], att["ext"], "건너뜀", 0, "UNSUPPORTED",
-                        "구버전 .hwp 는 표 추출 불가")
+                        "hwpml 은 읽지 않음")
             continue
         try:
             data = fetch(att)
