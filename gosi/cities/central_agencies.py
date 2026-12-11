@@ -59,7 +59,7 @@ IKSAN_ROCM = City(
 BUSAN_ROCM = City(
     province="국토교통부",
     city="부산지방국토관리청",
-    base_url="https://www.molit.go.kr/brocm/USR/BORD0201/m_15087/LST.jsp?id=pcmo0401",
+    base_url="https://www.molit.go.kr/brocm/USR/BORD0201/m_15109/LST.jsp?id=pcmo0402",
     boards=[{"name": "고시공고"}],
     keywords=DEFAULT_KEYWORDS,
     blacklist=DEFAULT_BLACKLIST,

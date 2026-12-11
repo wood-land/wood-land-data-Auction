@@ -48,6 +48,24 @@ def _parse_post_date(date_str):
     return None
 
 
+def _full_title(session, detail_url):
+    """목록 제목은 20자 남짓에서 '...'로 잘린다(대전·익산국토청 실측 2026-12-11). 잘린 뒤쪽에 '보상계획' 같은 키워드가 있으면
+    놓치므로, 잘린 제목만 상세 화면의 '제목' 칸에서 전체 제목을 읽는다. 실패하면 None(잘린 제목을 그대로 쓴다)."""
+    try:
+        resp = session.get(detail_url, headers=HEADERS, timeout=15)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for th in soup.find_all("th"):
+            if th.get_text(strip=True) == "제목":
+                td = th.find_next_sibling("td")
+                if td is not None:
+                    full = re.sub(r"\s+", " ", td.get_text(" ", strip=True)).strip()
+                    return full or None
+    except Exception:
+        return None
+    return None
+
+
 def fetch_list_page(session, base_url, board, page_index, page_unit=10):
     """목록 페이지 1개 -> [{"board","notice_no","title","date","date_str","detail_url"}, ...]
     base_url은 (게시판 id를 포함한) LST.jsp 전체 URL이다."""
@@ -67,6 +85,8 @@ def fetch_list_page(session, base_url, board, page_index, page_unit=10):
             continue
         detail_url = urljoin(resp.url, a.get("href"))
         title = re.sub(r"\s+", " ", a.get_text(strip=True)).strip()
+        if title.endswith("..."):
+            title = _full_title(session, detail_url) or title
         tds = tr.find_all("td")
         try:
             subject_idx = tds.index(subject_td)
