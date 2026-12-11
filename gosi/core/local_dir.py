@@ -67,7 +67,7 @@ PC_NAME_RE = re.compile(r"^[A-Za-z0-9가-힣_-]{2,20}$")  # 시트 탭 이름·�
 
 def pc_name():
     """이 PC 의 이름(예: PCwj, PCyw). 환경변수 GOSI_PC_NAME -> 500_local/pc_name.txt 한 줄. 없거나 형식이 틀리면 ''.
-    수집 로그 시트 탭 이름('PCwj경북_문서처리')과 커밋 메시지에 붙여, 어느 PC 가 돌렸는지 구별한다(2026-10-25 사용자 지정: PCwj, PCyw)."""
+    수집 로그 시트 탭 이름('PCwj경북_문서처리')과 커밋 메시지에 붙여, 어느 PC 가 돌렸는지 구별한다(2026-10-25 사용자 지정: PCwj, PCyw, 2026-11-07 노트북 PCmu 추가)."""
     name = os.environ.get("GOSI_PC_NAME", "").strip()
     if not name:
         try:

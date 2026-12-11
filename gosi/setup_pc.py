@@ -6,7 +6,7 @@ setup_pc.py - 새 PC(예: PCyw)를 PC 수집용으로 처음 한 번 준비한�
 하는 일:
   1) DB 저장소(wood-land-data-db)를 코드 저장소 옆 폴더(D:/wood-land-data-db)에 clone(없을 때만)하고, 환경변수 WOOD_LAND_DB_DIR 로 위치를 알려 둔다
   2) 500_local 폴더 위치를 찾고(상위 폴더 중 500_local, 또는 .local_dir), 카카오 키·구글 키·시트 ID 가 보이는지 점검
-  3) 이 PC 의 이름(PCwj / PCyw ...)이 없으면 물어서 500_local/pc_name.txt 에 저장
+  3) 이 PC 의 이름(PCwj / PCyw / PCmu ...)이 없으면 물어서 500_local/pc_name.txt 에 저장
 키 파일은 git 에 없으므로 이 스크립트가 만들어 주지 못한다(다른 PC 에서 500_local 안의 해당 폴더를 직접 복사).
 """
 import os
@@ -105,7 +105,7 @@ def ensure_name():
         return True
     if local_dir.local_dir() is None:
         return False
-    ans = input("이 PC 의 이름을 입력하세요 (예: PCyw): ").strip()
+    ans = input("이 PC 의 이름을 입력하세요 (예: PCyw, PCmu): ").strip()
     if local_dir.save_pc_name(ans):
         print(f"저장했습니다: {ans}")
         return True
