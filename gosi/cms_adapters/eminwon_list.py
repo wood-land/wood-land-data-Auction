@@ -186,6 +186,10 @@ class _LegacyTLSAdapter(HTTPAdapter):
 
     def init_poolmanager(self, *args, **kwargs):
         ctx = ssl.create_default_context()
+        # 2026-11-28 부터 강릉시 목록 사이트(www.gn.go.kr)가 새 인증서(Sectigo DV R36 발급)를 쓰면서 중간 인증서를 보내지 않는다.
+        # Windows PC 는 운영체제 인증서 저장소가 채워 주지만 GitHub 러너(리눅스)는 CERTIFICATE_VERIFY_FAILED 로 강릉 고시공고를
+        # 2주간 못 읽었다. 공개 중간 인증서를 보태 체인만 완성한다(검증은 그대로 켜 둠, 다른 호스트에는 무해).
+        ctx.load_verify_locations(cadata=_YEONGAM_INTERMEDIATE_PEM)
         ctx.set_ciphers("DEFAULT@SECLEVEL=1")
         kwargs["ssl_context"] = ctx
         return super().init_poolmanager(*args, **kwargs)
@@ -202,7 +206,9 @@ class _LegacyTLSAdapter(HTTPAdapter):
 # SECLEVEL=1 이면 HTTP 200). 이 때문에 청주시 첨부가 '형식 불일치(UNSUPPORTED)'로 기록되던 문제의 마지막 원인이었다.
 # 구리시 첨부 다운로드 서버(eminwon.guri.go.kr)도 같다(실측 2026-11-04: 기본 설정은 SSLEOFError(UNEXPECTED_EOF_WHILE_READING),
 # SECLEVEL=1 이면 HTTP 응답). 2026-11-02 경기 수집에서 구리시 첨부 3건이 DL_FAIL 로 기록된 원인.
-_SECLEVEL_HOSTS = {"www.gn.go.kr", "eminwon.uiseong.go.kr", "eminwon.cheongju.go.kr", "eminwon.guri.go.kr"}
+# 안양시(www.anyang.go.kr)는 2026-11 말 홈페이지 개편으로 고시공고가 emwsWebList.do(404)에서 selectEminwonList.do 로 옮겨 왔고,
+# 사이트는 여전히 레거시 암호화 스위트만 지원한다(실측 2026-12-11: 기본 설정 SSLV3_ALERT_HANDSHAKE_FAILURE).
+_SECLEVEL_HOSTS = {"www.gn.go.kr", "eminwon.uiseong.go.kr", "eminwon.cheongju.go.kr", "eminwon.guri.go.kr", "www.anyang.go.kr"}
 
 # 강릉시 첨부 다운로드 서버(eminwon.gangneung.go.kr)는 영암군과 같은 중간 인증서(Sectigo Public Server Authentication CA DV R36)를
 # 서버가 보내지 않는다(실측 2026-10-17: unable to get local issuer certificate). 발급기관 공개 인증서(AIA caIssuers)를 채워
@@ -274,11 +280,19 @@ def _find_notice_no(tds, subject_idx):
     return _cell_text(tds[subject_idx - 1]) if subject_idx > 0 else ""
 
 
+# 강릉시(2026-11 말 개편)처럼 날짜 칸이 '공고기간'(2026-12-11 ~ 2026-12-25)인 목록: 시작일을 게시일로 쓴다.
+_PERIOD_CELL_RE = re.compile(r"^(\d{4}[-.]\d{1,2}[-.]\d{1,2})\s*[~～-]\s*\d{4}[-.]\d{1,2}[-.]\d{1,2}$")
+
+
 def _find_date_str(tds):
     for td in tds:
         text = _cell_text(td)
         if _DATE_CELL_RE.match(text):
             return text
+    for td in tds:
+        m = _PERIOD_CELL_RE.match(_cell_text(td))
+        if m:
+            return m.group(1)
     return ""
 
 

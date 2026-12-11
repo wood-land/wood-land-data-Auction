@@ -261,19 +261,19 @@ ANSAN = City(
     adapter="ansan_bbs",
 )
 
-# ============================================================ 안양시 — emws_board 어댑터
-# "EMWS eminwon-web" 계열(emwsWebList.do/View.do). 사이트가 레거시 암호화
-# 스위트만 지원해(SSLV3_ALERT_HANDSHAKE_FAILURE) SECLEVEL만 완화했다(사용자
-# 제공 URL, 2026-09-26 실측 확인).
+# ============================================================ 안양시 — eminwon_list 어댑터
+# 2026-11 말 홈페이지 개편으로 옛 주소(emwsWebList.do, emws_board 어댑터)가 404 가 되어 11-27 부터 2주간 0건이었다.
+# 새 고시/공고 목록은 selectEminwonList.do?key=4101&notAncmtSeCode=01,04 (홈페이지 메뉴 '고시공고', 2026-12-11 실측:
+# 목록 20건/쪽, 첨부 hwpx). 사이트는 여전히 레거시 암호화 스위트만 지원해 eminwon_list._SECLEVEL_HOSTS 에 넣었다.
 ANYANG = City(
     province="경기도",
     city="안양시",
-    base_url="https://www.anyang.go.kr/main/emwsWebList.do",
-    boards=[{"name": "고시공고", "key": "4101", "search_gosi_se": "01,03,04"}],
+    base_url="https://www.anyang.go.kr/main/selectEminwonList.do?key=4101&notAncmtSeCode=01,04",
+    boards=[{"name": "고시공고"}],
     keywords=DEFAULT_KEYWORDS,
     blacklist=DEFAULT_BLACKLIST,
     regions=Regions(sido_name="경기도", sigun_name="안양시"),
-    adapter="emws_board",
+    adapter="eminwon_list",
 )
 
 # ============================================================ 용인특례시
