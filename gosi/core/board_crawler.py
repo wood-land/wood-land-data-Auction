@@ -75,6 +75,15 @@ def matches_blacklist(title: str, blacklist: List[str]) -> bool:
     return any(_squash(kw) in t for kw in blacklist)
 
 
+def attachment_key(att):
+    """첨부 하나를 가리키는 키. eminwon 계열(eminwon_list·ntis_ofr·gosi_prog_skin 등)은 한 글의 모든 첨부가 같은 주소(FileDown)에
+    POST 데이터(_dl_data)만 달리 보내 받으므로 주소만으로는 첨부를 구별할 수 없다(2026-12-11: 주소만 키로 써서 둘째 첨부부터
+    첫 첨부의 바이트를 다시 읽었다 — 청주·보령·홍성 토지조서가 PARSE_ERROR/UNSUPPORTED 로 빠짐, 2026-11-10 부터)."""
+    data = att.get("_dl_data")
+    return (att.get("url"), att.get("_dl_method", "GET"), repr(sorted(data.items())) if isinstance(data, dict) else repr(data),
+            att.get("name"))
+
+
 def download_jose_rows(session, adapter, attachments, title, crawled_at, city: City, detail_url: str = "", problems: list = None) -> list:
     """첨부파일을 메모리로만 내려받아 토지조서 행을 뽑는다. 원본은 디스크에 저장하지 않고,
     파싱이 끝나면 즉시 버린다 (지원하지 않는 형식은 건너뛴다).
@@ -93,15 +102,16 @@ def download_jose_rows(session, adapter, attachments, title, crawled_at, city: C
     downloaded = {}  # 같은 첨부를 문맥 읽기와 본 처리에서 두 번 받지 않는다
 
     def fetch(att):
-        if att["url"] not in downloaded:
+        key = attachment_key(att)
+        if key not in downloaded:
             try:
-                downloaded[att["url"]] = _download(session, adapter, att, None)
+                downloaded[key] = _download(session, adapter, att, None)
             except requests.HTTPError as e:
                 if e.response is not None and e.response.status_code in (400, 401, 403) and detail_url:
-                    downloaded[att["url"]] = _download(session, adapter, att, detail_url)  # Referer 가 없으면 막는 서버(가평군 실측)
+                    downloaded[key] = _download(session, adapter, att, detail_url)  # Referer 가 없으면 막는 서버(가평군 실측)
                 else:
                     raise
-        return downloaded[att["url"]]
+        return downloaded[key]
 
     # 같은 글의 공고문(hwp/hwpx/pdf/docx) 본문: 토지조서 표에 리만 적혀 있을 때 시군·읍면을 공고문 '사업시행지역'에서 보완하는 문맥.
     # 읽기·다운로드 실패는 문맥이 없을 뿐이라 조용히 넘기고, 첨부별 오류 기록은 아래 본 처리가 맡는다.
