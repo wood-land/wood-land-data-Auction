@@ -50,6 +50,26 @@ def run(args, cwd=HERE):
     return subprocess.run(args, cwd=cwd).returncode
 
 
+def requirements_changed(before, cwd=HERE):
+    """pull 전 커밋(before)과 지금 사이에 gosi/requirements.txt 가 바뀌었는지. before 를 모르면 True(설치해 둔다)."""
+    if not before:
+        return True
+    return subprocess.run(["git", "diff", "--quiet", before, "HEAD", "--", "requirements.txt"], cwd=cwd).returncode != 0
+
+
+def install_if_requirements_changed(before, cwd=HERE, call=subprocess.call, changed=None):
+    """방금 받은 코드에 새 패키지가 들어 있으면 이번 실행에서 바로 설치한다(2026-12-11: 암호 엑셀용 msoffcrypto-tool).
+    run_pc_all.py 는 pull 보다 먼저 requirements 를 설치하므로, 이게 없으면 새 패키지는 다음 실행에서야 깔린다.
+    지금 도는 파이썬(run_pc_all 이 부른 .venv-pc)에 설치한다. 실패해도 수집은 계속한다(그 패키지가 필요한 문서만 못 읽음)."""
+    if not (requirements_changed(before, cwd) if changed is None else changed):
+        return True
+    print("\n받은 코드에 새 패키지가 있어 설치합니다(requirements.txt)", flush=True)
+    rc = call([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", "requirements.txt"], cwd=str(cwd))
+    if rc != 0:
+        print("[주의] 패키지 설치에 실패했습니다(네트워크 확인). 수집은 계속합니다.")
+    return rc == 0
+
+
 def has_changes(cwd, paths):
     return subprocess.run(["git", "diff", "--cached", "--quiet", "--"] + paths, cwd=cwd).returncode != 0
 
@@ -111,9 +131,9 @@ def ensure_pc_name(ask=input, interactive=None):
     if interactive is None:
         interactive = bool(sys.stdin) and sys.stdin.isatty()
     if not interactive:
-        print("\n[오류] 이 PC 의 이름을 모릅니다. 환경변수 GOSI_PC_NAME 을 넣거나 500_local/pc_name.txt 에 한 줄로 적으세요(예: PCwj).")
+        print("\n[오류] 이 PC 의 이름을 모릅니다. 환경변수 GOSI_PC_NAME 을 넣거나 500_local/pc_name.txt 에 한 줄로 적으세요(예: PCwj, PCyw, PCmu).")
         return ""
-    ans = ask("\n이 PC 의 이름을 입력하세요 (영문·숫자·한글 2~20자, 예: PCwj 또는 PCyw): ").strip()
+    ans = ask("\n이 PC 의 이름을 입력하세요 (영문·숫자·한글 2~20자, 예: PCwj, PCyw, PCmu): ").strip()
     if local_dir.save_pc_name(ans):
         print(f"저장했습니다: 500_local/pc_name.txt = {ans}  (이 PC 에서는 다음부터 묻지 않습니다)")
         return ans
@@ -150,10 +170,12 @@ def _main(use_git, rec, reread=False):
     if use_git:
         print("[1/4] 최신 코드·DB 받기")
         rec["stage"] = "pull"
+        before = _git_out(["rev-parse", "HEAD"], HERE)[1]
         if run(["git", "pull", "--rebase", "--autostash"]) != 0 or run(["git", "pull", "--rebase", "--autostash"], DATA) != 0:
             print("\n[중단] git pull 에 실패했습니다. 위 메시지를 확인하세요(충돌이나 네트워크 문제). 아무것도 올리지 않았습니다.")
             rec["result"] = "stopped: git pull failed"
             return 1
+        install_if_requirements_changed(before)
         rec["heads"] = {"code": _git_out(["rev-parse", "--short", "HEAD"], HERE)[1],
                         "db": _git_out(["rev-parse", "--short", "HEAD"], DATA)[1]}
 
