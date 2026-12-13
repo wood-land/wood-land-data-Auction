@@ -365,8 +365,15 @@ CTGR_VALUE = '30'               # 물건종류: select#ctgr 옵션 값. '30'=토
 # PA_PRPTDVSN_VALUES 자산구분 순회와 같은 방식). 새 물건종류를 추가하고 싶으면 여기에
 # (값, 라벨) 한 줄만 추가하면 된다.
 CTGR_OPTIONS_CA = [
+    # (2026-12-13) 경매는 6종, 공매는 아래 두 '공매_' 항목(값이 None 이면 경매 검색은 건너뛰고 공매만 수집). 종류마다 탭 '날짜_라벨'.
+    ('201130', '근린상가'),
+    ('201110,201120,201124', '근린생활시설'),
+    ('201211', '창고시설'),
+    ('201216', '지식산업센터'),
     ('201210', '공장'),
-    ('201130', '근린상가'),  # (2026-10-04) 사이트 select#ctgr 라이브 확인값
+    ('201214', '동물및식물관련'),
+    (None, '공매_상가용및업무용'),
+    (None, '공매_산업용및기타특수용'),
 ]
 
 # (2026-10-04 추가) 공매(paList.php) 쪽 물건종류 매핑. 경매와 분류 체계가 완전히 달라
@@ -377,8 +384,9 @@ CTGR_OPTIONS_CA = [
 # select#ctgr(단일값)와 체크박스(chkGrpCtgr_*/chkEaCtgr_*) 중 실제 검색에 반영되는 쪽이
 # 라이브 테스트 전까지 확실치 않아 apply_filters_pa()에서 둘 다 설정한다.
 PA_CTGR_MAP = {
-    '공장': ('10400', '#chkGrpCtgr_10400'),
-    '근린상가': ('100010020001', '#chkEaCtgr_100010020001'),
+    # (2026-12-13) 공매는 두 그룹(상가용및업무용건물 10300, 산업용및기타특수용건물 10400)을 select#ctgr 값으로 검색한다. 체크박스 id 는 10400 쪽 규칙을 따른 추정이라 실제로는 select 값이 걸린다.
+    '공매_상가용및업무용': ('10300', '#chkGrpCtgr_10300'),
+    '공매_산업용및기타특수용': ('10400', '#chkGrpCtgr_10400'),
 }
 
 SAVE_DIR = "/tmp/"                # 저장 폴더
@@ -563,7 +571,7 @@ AMOUNT_OPTIONS = [
     (80000000000, "800억"), (90000000000, "900억"), (100000000000, "1000억"),
 ]
 DEFAULT_MINB_AMT_END = 1000000000  # 최저가격 상한 기본값: 10억 (2026-10-04, 공장/근린상가 전용으로 5억->10억 변경)
-DEFAULT_MINB_AMT_BGN = 300000000   # 최저가격 하한 기본값: 3억 (2026-10-04 추가, 고정값 - 프롬프트로 물어보지 않음)
+DEFAULT_MINB_AMT_BGN = 200000000   # 최저가격 하한 기본값: 2억 (2026-12-13 3억->2억, 고정값 - 프롬프트로 물어보지 않음)
 PYEONG_SQM = 3.305785               # 1평 = 3.305785㎡ (건물면적 상한 환산용, 2026-10-04 추가)
 
 
@@ -1479,7 +1487,7 @@ def apply_filters(driver, minb_amt_end_value, ctgr_value=None):
     # -> 결과적으로 "최저가격 {minb_amt_end_value}원 이하" 필터가 된다.
     # (2026-10-04) 공장/근린상가 전용: 하한을 "0"(선택안함) 대신 3억 고정값으로 바꿔
     # "최저가격 3억~{상한}원" 범위 필터가 되게 한다. 하한은 프롬프트로 물어보지 않는다.
-    set_field_value(driver, "#minbAmtBgn", str(DEFAULT_MINB_AMT_BGN), "최저가격 하한(3억 고정)")
+    set_field_value(driver, "#minbAmtBgn", str(DEFAULT_MINB_AMT_BGN), "최저가격 하한(2억 고정)")
     time.sleep(1.0)
     set_field_value(driver, "#minbAmtEnd", minb_amt_end_value, "최저가격 상한")
     time.sleep(2)
@@ -1554,7 +1562,7 @@ def apply_filters_pa(driver, minb_amt_end_value, prptdvsn_value,
     set_field_value(driver, "#prptDvsn", prptdvsn_value, f"[{TYPE_B_LABEL}] 자산구분")
     time.sleep(1.0)
     # (2026-10-04 변경) 경매(apply_filters)와 동일하게 하한을 3억 고정값으로.
-    set_field_value(driver, "#minbAmtBgn", str(DEFAULT_MINB_AMT_BGN), f"[{TYPE_B_LABEL}] 최저가격 하한(3억 고정)")
+    set_field_value(driver, "#minbAmtBgn", str(DEFAULT_MINB_AMT_BGN), f"[{TYPE_B_LABEL}] 최저가격 하한(2억 고정)")
     time.sleep(1.0)
     set_field_value(driver, "#minbAmtEnd", str(minb_amt_end_value), f"[{TYPE_B_LABEL}] 최저가격 상한")
     time.sleep(2.0)
@@ -3140,6 +3148,10 @@ def go_to_page(driver, target_page, prev_first_tid):
     return True
 
 
+class _SkipSection(Exception):
+    """main() 안에서 경매/공매 구역을 건너뛰기 위한 표식."""
+
+
 def main():
     # (2026-10-04) 이 파생본은 "공장"/"근린상가" 두 물건종류를 항상 둘 다 수집해서
     # 서로 다른 탭/파일에 나눠 저장한다 - 원본의 수집범위/물건종류 선택 프롬프트
@@ -3147,14 +3159,14 @@ def main():
     # 수집이 끝나면 같은 탭에 이어서 공매(PA)도 PA_CTGR_MAP 매핑으로 수집한다(등기부상세
     # 추출은 경매만 지원 - 파일 상단 docstring 7/9번 참고).
     minb_amt_end_value = prompt_minb_amt_end()
-    area_pyeong_end = prompt_area_pyeong_end()
+    area_pyeong_end = None   # (2026-12-13) 건물면적 조건 삭제
 
     login_id, login_pw = LOGIN_ID, LOGIN_PW
 
     print(f"\n검색 조건: 물건종류={'+'.join(l for _, l in CTGR_OPTIONS_CA)}(경매+공매), "
           f"매각기일={start_date_str}~{end_date_str}(진행물건), "
           f"최저가격={DEFAULT_MINB_AMT_BGN:,}~{int(minb_amt_end_value):,}원, "
-          f"건물면적 상한={area_pyeong_end:g}평, 유찰횟수=1~2회만")
+          "건물면적 제한 없음, 유찰횟수=1~2회만")
     if FETCH_DETAIL_DOCS and pdfplumber is None:
         print("경고: pdfplumber 모듈이 설치되어 있지 않아 PDF 텍스트 추출이 동작하지 않습니다.")
 
@@ -3235,6 +3247,8 @@ def main():
             registry_detail_rows = []  # (2026-10-04 추가) 등기부 근저당권/청구금액 상세 - 카테고리별 별도 탭에 저장
 
             try:
+                if ctgr_value is None:
+                    raise _SkipSection()   # 공매 전용 항목: 경매 검색 없음
                 print(f"\n[{ctgr_label}] 검색 시작...")
                 share_tids_ca = set()
                 if FETCH_DETAIL_DOCS:
@@ -3286,7 +3300,7 @@ def main():
                             # 덧붙인 건물면적_평(data[-1])과 비교한다. 건물면적을 못 읽은
                             # 행(None)은 "200평 이하만"이라는 요청 취지상 보수적으로 제외한다.
                             건물면적_평_값 = data[-1]
-                            if 건물면적_평_값 is None or 건물면적_평_값 > area_pyeong_end:
+                            if area_pyeong_end is not None and (건물면적_평_값 is None or 건물면적_평_값 > area_pyeong_end):
                                 total_skip_area += 1
                                 continue
 
@@ -3385,6 +3399,8 @@ def main():
                         break
                     page_num = next_page
 
+            except _SkipSection:
+                pass
             except StaleElementReferenceException:
                 print(f"[{ctgr_label}] 페이지 갱신 중 요소 참조가 끊겼습니다. 지금까지 수집된 데이터로 저장합니다.")
             except Exception as e:
@@ -3397,6 +3413,8 @@ def main():
             pa_ctgr_select_value, pa_ctgr_checkbox_selector = PA_CTGR_MAP.get(ctgr_label, (None, None))
             seen_tids_pa = set()
             try:
+                if pa_ctgr_select_value is None:
+                    raise _SkipSection()   # 경매 전용 항목: 공매 수집 없음
                 print(f"\n[{TYPE_B_LABEL}/{ctgr_label}] 공매 수집 시작...")
                 driver.get(PA_BASE_URL)
                 wait_for_list(driver)
@@ -3448,7 +3466,7 @@ def main():
                                         continue
 
                                     건물면적_평_값 = data[-1]
-                                    if 건물면적_평_값 is None or 건물면적_평_값 > area_pyeong_end:
+                                    if area_pyeong_end is not None and (건물면적_평_값 is None or 건물면적_평_값 > area_pyeong_end):
                                         total_skip_area += 1
                                         continue
 
@@ -3526,6 +3544,8 @@ def main():
                         print(f"[{TYPE_B_LABEL}/{ctgr_label}/{prptdvsn_label}] 이 카테고리 처리 중 오류가 발생해 건너뜁니다: {e}")
                         continue
 
+            except _SkipSection:
+                pass
             except StaleElementReferenceException:
                 print(f"[{TYPE_B_LABEL}/{ctgr_label}] 페이지 갱신 중 요소 참조가 끊겼습니다. 지금까지 수집된 데이터로 저장합니다.")
             except Exception as e:
@@ -3558,7 +3578,7 @@ def main():
                         "이번실행_신규건수": total_new_count,
                         "이번실행_건너뛴기존건수": total_skip_existing,
                         "검증결과": ("OK" if sync_ok else "저장실패(로그 참고)") + (" / 컬럼이상: " + "; ".join(health_notes) if health_notes else ""),
-                        "비고": f"건물면적({area_pyeong_end:g}평 초과/미확인) 제외 {total_skip_area}건, "
+                        "비고": f"건물면적 제외 {total_skip_area}건(조건 없음), "
                                 f"유찰횟수(1~2회 아님) 제외 {total_skip_fail_count}건, "
                                 f"등기부상세 탭 '{registry_tab_name}' {len(registry_detail_rows)}건",
                     })
