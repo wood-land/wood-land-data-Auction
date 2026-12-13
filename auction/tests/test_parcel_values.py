@@ -139,6 +139,13 @@ class FactoryCrawlerSameBehaviorTest(unittest.TestCase):
             self.assertEqual(mod.extract_parcel_texts(soup), ["건등리 1063-15"])
             self.assertEqual(mod.extract_parcel_details(soup).extra_apsl, 12000000)
 
+    def test_registry_dates_dotted(self):
+        """두인 매각일자 '2026.12.07 (월) (10:00)' 도 읽어야 기준일·연체일수·예상연체이자가 채워진다(2026-12-13)"""
+        ref = F.calc_reference_date("2026.12.07 (월) (10:00)")
+        self.assertEqual(ref.strftime("%Y-%m-%d"), "2027-02-05")
+        self.assertEqual(F.calc_interest_overdue_days(ref, "2025-10-20"), 473)
+        self.assertIsNone(F.parse_date_prefix("없음"))
+
 
 if __name__ == "__main__":
     unittest.main()

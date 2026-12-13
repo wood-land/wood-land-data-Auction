@@ -2767,11 +2767,12 @@ def parse_date_prefix(text):
     (뒤에 다른 텍스트가 붙어 있어도 무시). 형식이 안 맞으면 None."""
     if not text:
         return None
-    m = re.match(r"(\d{4}-\d{2}-\d{2})", text.strip())
+    # 2026-12-13: 매각일자는 '2026.12.07 (월) (10:00)' 처럼 점으로 오는데 하이픈만 읽어 기준일·연체일수·예상연체이자·채권행사권리금액이 전부 빈칸이었다
+    m = re.match(r"(\d{4})[-./]\s*(\d{1,2})[-./]\s*(\d{1,2})", text.strip())
     if not m:
         return None
     try:
-        return datetime.strptime(m.group(1), "%Y-%m-%d")
+        return datetime.strptime(f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}", "%Y-%m-%d")
     except ValueError:
         return None
 
