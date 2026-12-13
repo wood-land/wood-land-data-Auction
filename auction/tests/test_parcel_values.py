@@ -125,6 +125,20 @@ class FactoryCrawlerSameBehaviorTest(unittest.TestCase):
             det.extra_apsl = 0
             self.assertIsNone(mod.allocate_parcel_values(_data(area=2122.0, minp=272609000, apsl=556344000), det, 6))
 
+    def test_jisiwe_real_html(self):
+        """실제 두인옥션 제시외 행 구조(둘째 행의 th 는 display:none, 토지와 다른 tbody.rowsTbody)"""
+        html = ("<table class='ViewTbl'><tbody class='rowsTbody'><tr><th>토지</th><th>1</th><td colspan='4'><div>건등리 1063-15 <span>[ 임야 ]</span></div></td>"
+                "<td class='right'>448㎡</td><td class='right no-mobile'>x</td><td class='right'>147,392,000원</td><td></td></tr></tbody>"
+                "<tbody class='rowsTbody'><tr><th rowspan='2'>제시외</th><th rowspan='2'><span>2</span></th><td colspan='4'><div>건등리 1063-139 <span>단층</span></div><div>관정 1식</div></td>"
+                "<td class='right'></td><td></td><td class='right'>9,000,000원</td><td><span>매각포함</span></td></tr>"
+                "<tr><th style='display: none;'>제시외</th><th style='display: none;'><span>2</span></th><td colspan='4'><div>건등리 1063-139</div><div>물탱크, 펌프등</div></td>"
+                "<td class='right'></td><td></td><td class='right'>3,000,000원</td><td><span>매각포함</span></td></tr></tbody></table>")
+        soup = BeautifulSoup(html, "html.parser")
+        for mod in (C, F):
+            self.assertEqual(mod._jisiwe_total(soup), 12000000)
+            self.assertEqual(mod.extract_parcel_texts(soup), ["건등리 1063-15"])
+            self.assertEqual(mod.extract_parcel_details(soup).extra_apsl, 12000000)
+
 
 if __name__ == "__main__":
     unittest.main()
