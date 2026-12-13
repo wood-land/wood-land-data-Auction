@@ -2149,11 +2149,15 @@ def allocate_parcel_values(data, details, n_parcels):
     if total_apsl <= 0:
         return None
     case_min, case_apsl, case_area = data[8], data[9], data[5]
-    if isinstance(case_apsl, (int, float)) and case_apsl and abs(total_apsl - case_apsl) / case_apsl > 0.01:
-        return None
     total_area = sum(d["area"] for d in details)
-    if isinstance(case_area, (int, float)) and case_area and abs(total_area - case_area) / case_area > 0.01:
+    area_ok = bool(isinstance(case_area, (int, float)) and case_area and abs(total_area - case_area) / case_area <= 0.01)
+    if isinstance(case_area, (int, float)) and case_area and not area_ok:
         return None
+    if isinstance(case_apsl, (int, float)) and case_apsl:
+        gap = (case_apsl - total_apsl) / case_apsl
+        # 2026-12-13: 면적 합이 맞으면 감정가 합이 사건 값보다 최대 10% 모자라도 쓴다(제시외 건물·관정 등이 필지 행에 없는 사건: 원주 2025-20827 은 2.2% 모자라 전 필지에 사건 값이 복사됐다)
+        if gap < -0.01 or (gap > 0.01 and not (area_ok and gap <= 0.10)):
+            return None
     out, used = [], 0
     for i, d in enumerate(details):
         if isinstance(case_min, (int, float)) and case_min:
