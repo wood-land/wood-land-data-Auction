@@ -2492,11 +2492,38 @@ def _first_number(text):
     return float(m.group(1).replace(",", "")) if m else None
 
 
+class _Details(list):
+    """extract_parcel_details 결과(필지 행 목록) + 제시외 감정가 합(extra_apsl)."""
+    extra_apsl = 0
+
+
+def _jisiwe_total(soup):
+    """'매각 물건 현황' 표 아래쪽 '제시외' 구간(관정·물탱크 등 면적 없는 물건)의 감정가 합(원). 매각제외 행은 뺀다. 없으면 0.
+    '제시외' 머리글 칸은 여러 행에 걸치므로, 머리글(th)을 가진 다음 행이 나올 때까지를 한 구간으로 본다."""
+    total = 0
+    for table in soup.select("table.ViewTbl"):
+        in_section = False
+        for tr in table.find_all("tr"):
+            th = tr.find("th")
+            if th is not None:
+                in_section = "제시외" in th.get_text(strip=True)
+            if not in_section:
+                continue
+            txt = tr.get_text(separator=" ", strip=True)
+            if "매각제외" in txt:
+                continue
+            amts = re.findall(r"([\d,]{4,})\s*원", txt)
+            if amts:
+                total += int(amts[-1].replace(",", ""))
+    return total
+
+
 def extract_parcel_details(soup):
     """'매각 물건 현황' 표에서 필지별 면적·감정가를 읽는다(extract_parcel_texts 와 같은 순서·같은 행 거름 규칙).
     각 행: {"area": 감정가에 해당하는 면적(지분이면 지분 면적), "area_total": 전체 면적, "share": 지분 여부, "appraisal": 감정가(원)}.
     값을 못 읽은 항목은 None. (v38, 2026-11-28: '외 N필지' 사건이 모든 필지에 사건 합계 면적을 복사해 공시지가 대비 비율이 틀렸다)"""
-    details = []
+    details = _Details()
+    details.extra_apsl = _jisiwe_total(soup)
     rows_tbody = soup.select_one("table.ViewTbl tbody.rowsTbody")
     if not rows_tbody:
         return details
@@ -2539,15 +2566,12 @@ def allocate_parcel_values(data, details, n_parcels):
     if total_apsl <= 0:
         return None
     case_min, case_apsl, case_area = data[8], data[9], data[5]
+    # 2026-12-13: 감정가 합은 '토지 필지 + 제시외(관정·물탱크 등, 면적 없음)'가 사건 감평가와 1% 안에서 맞아야 한다(원주 2025-20827: 토지 5억4434만 + 제시외 1200만 = 5억5634만)
     total_area = sum(d["area"] for d in details)
-    area_ok = bool(isinstance(case_area, (int, float)) and case_area and abs(total_area - case_area) / case_area <= 0.01)
-    if isinstance(case_area, (int, float)) and case_area and not area_ok:
+    if isinstance(case_apsl, (int, float)) and case_apsl and abs(total_apsl + getattr(details, "extra_apsl", 0) - case_apsl) / case_apsl > 0.01:
         return None
-    if isinstance(case_apsl, (int, float)) and case_apsl:
-        gap = (case_apsl - total_apsl) / case_apsl
-        # 2026-12-13: 면적 합이 맞으면 감정가 합이 사건 값보다 최대 10% 모자라도 쓴다(제시외 건물·관정 등이 필지 행에 없는 사건: 원주 2025-20827 은 2.2% 모자라 전 필지에 사건 값이 복사됐다)
-        if gap < -0.01 or (gap > 0.01 and not (area_ok and gap <= 0.10)):
-            return None
+    if isinstance(case_area, (int, float)) and case_area and abs(total_area - case_area) / case_area > 0.01:
+        return None
     out, used = [], 0
     for i, d in enumerate(details):
         if isinstance(case_min, (int, float)) and case_min:

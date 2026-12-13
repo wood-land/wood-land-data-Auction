@@ -105,19 +105,25 @@ class FactoryCrawlerSameBehaviorTest(unittest.TestCase):
         det = F.extract_parcel_details(BeautifulSoup(CA_HTML, "html.parser"))
         self.assertIsNone(F.allocate_parcel_values(_data(area=5000.0), det, 4))
 
-    def test_appraisal_short_but_area_matches(self):
-        """원주 건등리 1063 (2025-20827): 면적 합 2122 은 맞고 감정가 합이 사건 감평가보다 2.2% 모자란 경우(제시외 포함) 필지별 값을 쓴다"""
-        det = [{"area": a, "area_total": a, "share": False, "appraisal": v} for a, v in
-               [(448, 147392000), (387, 141255000), (139, 17653000), (452, 43392000), (644, 188048000), (52, 6604000)]]
+    def test_jisiwe_included(self):
+        """원주 건등리 1063 (2025-20827): 토지 5억4434만 + 제시외(관정 900만·물탱크 300만, 면적 없음) = 사건 감평가 5억5634만이면 필지별 값을 쓴다"""
+        html = ("<table class='ViewTbl'><tbody class='rowsTbody'></tbody><tbody>"
+                "<tr><th rowspan='2'>제시외</th><th rowspan='2'>2</th><td>건등리 1063-139 단층 관정 1식</td><td>9,000,000원</td><td>매각포함</td></tr>"
+                "<tr><td>건등리 1063-139 물탱크, 펌프등</td><td>3,000,000원</td><td>매각포함</td></tr>"
+                "<tr><th>감정가 합계</th><td>토지면적 : 2122㎡(641.905평)</td><td>556,344,000원</td></tr></tbody></table>")
+        self.assertEqual(C._jisiwe_total(BeautifulSoup(html, "html.parser")), 12000000)
+        self.assertEqual(F._jisiwe_total(BeautifulSoup(html, "html.parser")), 12000000)
+        base = [(448, 147392000), (387, 141255000), (139, 17653000), (452, 43392000), (644, 188048000), (52, 6604000)]
         for mod in (C, F):
+            det = mod._Details({"area": a, "area_total": a, "share": False, "appraisal": v} for a, v in base)
+            det.extra_apsl = 12000000
             vals = mod.allocate_parcel_values(_data(area=2122.0, minp=272609000, apsl=556344000), det, 6)
             self.assertIsNotNone(vals)
             self.assertEqual([v[0] for v in vals], [448, 387, 139, 452, 644, 52])
             self.assertEqual(sum(v[2] for v in vals), 272609000)
-            # 면적이 안 맞으면 여전히 거부
-            self.assertIsNone(mod.allocate_parcel_values(_data(area=3000.0, minp=272609000, apsl=556344000), det, 6))
-            # 감정가가 사건 값보다 큰 경우는 거부
-            self.assertIsNone(mod.allocate_parcel_values(_data(area=2122.0, minp=272609000, apsl=500000000), det, 6))
+            # 제시외를 못 읽으면(0) 예전처럼 사건 값을 복사
+            det.extra_apsl = 0
+            self.assertIsNone(mod.allocate_parcel_values(_data(area=2122.0, minp=272609000, apsl=556344000), det, 6))
 
 
 if __name__ == "__main__":
