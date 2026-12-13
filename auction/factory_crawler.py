@@ -3515,6 +3515,9 @@ def main():
                                         total_skip_area += 1
                                         continue
 
+                                    if "취소" in str(data[6] or ""):   # (2026-12-13, 사용자 결정) 진행상태가 '취소'인 공매 물건은 제외
+                                        continue
+
                                     유찰횟수_m = re.search(r"유찰\s*(\d+)\s*회", data[6] or "")
                                     유찰횟수_값 = int(유찰횟수_m.group(1)) if 유찰횟수_m else 0
                                     if 유찰횟수_값 < MIN_FAIL_COUNT:
