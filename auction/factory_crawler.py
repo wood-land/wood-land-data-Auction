@@ -459,6 +459,8 @@ def judge_column_health(side, min_rows=HEALTH_MIN_ROWS, thresholds=None):
 FETCH_DETAIL_DOCS = True        # 상세페이지(필지별 주소/참고사항/등기요약)까지 받아올지 여부
 # 테스트용: 이 값(>0)이면 물건종류마다 경매 신규 N건만 수집하고 끝낸다(공매 생략, 이전 탭 정리 안 함).
 TEST_MAX_NEW_ITEMS = int((os.environ.get("TEST_MAX_NEW_ITEMS") or "0").strip() or 0)
+# (v9) TEST_PA_ONLY=5 이면 경매 종류는 건너뛰고 공매 두 그룹만 각각 신규 5건까지 수집한다(시험 탭은 확인 후 지울 것).
+TEST_PA_ONLY = int((os.environ.get("TEST_PA_ONLY") or "0").strip() or 0)
 DETAIL_PAGE_DELAY = (2.0, 4.0)  # 상세페이지 요청 사이 랜덤 대기시간(초) 범위 - 서버 부하 방지
 PDF_DOWNLOAD_DELAY = (1.0, 2.5) # 토지등기 PDF 다운로드 사이 랜덤 대기시간(초) 범위 (지분 물건만 해당)
 PAGE_CLICK_DELAY = (1.5, 3.0)   # 목록 페이지 넘길 때 랜덤 대기시간(초) 범위
@@ -582,6 +584,7 @@ CTGR_CONDITIONS = {
     '공매_산업용및기타특수용': (None, 200000000, None),   # (추정) 공장과 같은 성격이라 전국 2억~10억
 }
 CTGR_CONDITION_DEFAULT = (REGION_GWCB, 100000000, 500000000)
+MIN_FAIL_COUNT = int((os.environ.get("MIN_FAIL_COUNT") or "2").strip() or 2)   # 환경변수로 시험용 변경 가능(기본 2) # (2026-12-13, 사용자 결정) 유찰 2회 이상만 수집(예전: 1~2회만). 신건·유찰 1회는 제외, 3회 이상은 포함.
 
 
 def condition_for(label):
@@ -3191,7 +3194,7 @@ def main():
     print(f"\n검색 조건: 물건종류={'+'.join(l for _, l in CTGR_OPTIONS_CA)}(경매+공매), "
           f"매각기일={start_date_str}~{end_date_str}(진행물건), "
           "최저가격·지역은 종류별(공장·공매 산업용: 전국 2억~10억, 나머지: 강원·충북 1억~5억), "
-          "건물면적 제한 없음, 유찰횟수=1~2회만")
+          f"건물면적 제한 없음, 유찰횟수={MIN_FAIL_COUNT}회 이상")
     if FETCH_DETAIL_DOCS and pdfplumber is None:
         print("경고: pdfplumber 모듈이 설치되어 있지 않아 PDF 텍스트 추출이 동작하지 않습니다.")
 
@@ -3220,6 +3223,8 @@ def main():
         for ctgr_value, ctgr_label in CTGR_OPTIONS_CA:
             tab_name = f"{오늘날짜_숫자만}_{ctgr_label}"
             label_regions, label_bgn, label_end = condition_for(ctgr_label)
+            if TEST_PA_ONLY and ctgr_label not in PA_CTGR_MAP:
+                continue   # 공매만 시험
             CURRENT_MINB_BGN["v"] = label_bgn
             minb_amt_end_value = base_minb_amt_end_value if label_end is None else str(label_end)
             print(f"[{ctgr_label}] 조건: 지역={'전국' if not label_regions else '/'.join(label_regions)}, 최저가 {label_bgn:,}~{int(minb_amt_end_value):,}원")
@@ -3342,7 +3347,7 @@ def main():
                             # 지역 변수 유찰횟수는 반환되지 않으므로 같은 정규식을 재사용).
                             유찰횟수_m = re.search(r"유찰\s*(\d+)\s*회", data[6] or "")
                             유찰횟수_값 = int(유찰횟수_m.group(1)) if 유찰횟수_m else 0
-                            if not (1 <= 유찰횟수_값 <= 2):
+                            if 유찰횟수_값 < MIN_FAIL_COUNT:
                                 total_skip_fail_count += 1
                                 continue
 
@@ -3445,6 +3450,7 @@ def main():
             # 매핑은 PA_CTGR_MAP 참고 - 근린상가="근린생활시설", 공장="산업용및기타특수용건물"(그룹).
             pa_ctgr_select_value, pa_ctgr_checkbox_selector = PA_CTGR_MAP.get(ctgr_label, (None, None))
             seen_tids_pa = set()
+            test_limit_hit_pa = False
             try:
                 if pa_ctgr_select_value is None:
                     raise _SkipSection()   # 경매 전용 항목: 공매 수집 없음
@@ -3454,6 +3460,8 @@ def main():
                 time.sleep(1)
 
                 for prptdvsn_value, prptdvsn_label in ([] if TEST_MAX_NEW_ITEMS else PA_PRPTDVSN_VALUES):   # 테스트 모드는 공매 생략
+                    if test_limit_hit_pa:
+                        break
                     try:
                         print(f"\n[{TYPE_B_LABEL}/{ctgr_label}] 자산구분 '{prptdvsn_label}' 검색 시작...")
                         apply_filters_pa(
@@ -3509,7 +3517,7 @@ def main():
 
                                     유찰횟수_m = re.search(r"유찰\s*(\d+)\s*회", data[6] or "")
                                     유찰횟수_값 = int(유찰횟수_m.group(1)) if 유찰횟수_m else 0
-                                    if not (1 <= 유찰횟수_값 <= 2):
+                                    if 유찰횟수_값 < MIN_FAIL_COUNT:
                                         total_skip_fail_count += 1
                                         continue
 
@@ -3559,11 +3567,19 @@ def main():
 
                                     maybe_autosave(sheet, category_ws, save_path, total_new_count, gsheet_sync_state)
 
+                                    if TEST_PA_ONLY and total_new_count >= TEST_PA_ONLY:
+                                        print(f"[테스트] 공매 신규 {total_new_count}건 수집해 {ctgr_label} 수집을 여기서 멈춥니다.")
+                                        test_limit_hit_pa = True
+                                        break
+
                                 except StaleElementReferenceException:
                                     raise
                                 except Exception as e:
                                     print(f"[{TYPE_B_LABEL}/{ctgr_label}][tid={tid}] 이 물건 처리 중 오류가 발생해 건너뜁니다: {e}")
                                     continue
+
+                            if test_limit_hit_pa:
+                                break
 
                             if page_extracted_count == 0 and pa_page_num > 1:
                                 print(f"[{TYPE_B_LABEL}/{ctgr_label}/{prptdvsn_label}] 이 페이지에서 추출된 데이터가 없어 이 카테고리 수집을 종료합니다.")
@@ -3616,7 +3632,7 @@ def main():
                         "이번실행_건너뛴기존건수": total_skip_existing,
                         "검증결과": ("OK" if sync_ok else "저장실패(로그 참고)") + (" / 컬럼이상: " + "; ".join(health_notes) if health_notes else ""),
                         "비고": f"지역 조건 제외 {total_skip_area}건, "
-                                f"유찰횟수(1~2회 아님) 제외 {total_skip_fail_count}건, "
+                                f"유찰횟수({MIN_FAIL_COUNT}회 미만) 제외 {total_skip_fail_count}건, "
                                 f"등기부상세 탭 '{registry_tab_name}' {len(registry_detail_rows)}건",
                     })
 

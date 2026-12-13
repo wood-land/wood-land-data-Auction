@@ -157,6 +157,10 @@ class FactoryCrawlerSameBehaviorTest(unittest.TestCase):
         self.assertFalse(F.region_ok("", r))
         self.assertTrue(F.region_ok("경기도 수원시", None))
 
+    def test_min_fail_count(self):
+        """유찰 2회 이상만(2026-12-13): 기본값 2"""
+        self.assertEqual(F.MIN_FAIL_COUNT, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
