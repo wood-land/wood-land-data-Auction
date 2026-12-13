@@ -572,6 +572,30 @@ AMOUNT_OPTIONS = [
 ]
 DEFAULT_MINB_AMT_END = 1000000000  # 최저가격 상한 기본값: 10억 (2026-10-04, 공장/근린상가 전용으로 5억->10억 변경)
 DEFAULT_MINB_AMT_BGN = 200000000   # 최저가격 하한 기본값: 2억 (2026-12-13 3억->2억, 고정값 - 프롬프트로 물어보지 않음)
+CURRENT_MINB_BGN = {"v": DEFAULT_MINB_AMT_BGN}   # main() 이 물건종류마다 바꾸는 현재 하한(apply_filters*()가 읽는다)
+
+# (2026-12-13, 사용자 결정) 물건종류별 조건: (지역 접두어 또는 None=전국, 최저가 하한(원), 최저가 상한(원) 또는 None=실행 때 입력한 상한(기본 10억)).
+# 공장(경매)·공매 산업용은 전국 2억~10억, 나머지는 강원·충북만 1억~5억. 나중에 전국으로 넓히려면 해당 줄의 지역을 None 으로(또는 환경변수 MUMU_ALL_REGIONS=1).
+REGION_GWCB = ("강원", "충청북")
+CTGR_CONDITIONS = {
+    '공장': (None, 200000000, None),
+    '공매_산업용및기타특수용': (None, 200000000, None),   # (추정) 공장과 같은 성격이라 전국 2억~10억
+}
+CTGR_CONDITION_DEFAULT = (REGION_GWCB, 100000000, 500000000)
+
+
+def condition_for(label):
+    regions, bgn, end = CTGR_CONDITIONS.get(label, CTGR_CONDITION_DEFAULT)
+    if os.environ.get("MUMU_ALL_REGIONS", "").strip() in ("1", "true", "yes"):
+        regions = None
+    return regions, bgn, end
+
+
+def region_ok(address, regions):
+    """regions 가 None 이면 항상 True. 주소가 접두어(강원/충청북)로 시작해야 True(주소가 비면 False)."""
+    if not regions:
+        return True
+    return str(address or "").strip().startswith(tuple(regions))
 PYEONG_SQM = 3.305785               # 1평 = 3.305785㎡ (건물면적 상한 환산용, 2026-10-04 추가)
 
 
@@ -1487,7 +1511,7 @@ def apply_filters(driver, minb_amt_end_value, ctgr_value=None):
     # -> 결과적으로 "최저가격 {minb_amt_end_value}원 이하" 필터가 된다.
     # (2026-10-04) 공장/근린상가 전용: 하한을 "0"(선택안함) 대신 3억 고정값으로 바꿔
     # "최저가격 3억~{상한}원" 범위 필터가 되게 한다. 하한은 프롬프트로 물어보지 않는다.
-    set_field_value(driver, "#minbAmtBgn", str(DEFAULT_MINB_AMT_BGN), "최저가격 하한(2억 고정)")
+    set_field_value(driver, "#minbAmtBgn", str(CURRENT_MINB_BGN["v"]), "최저가격 하한")
     time.sleep(1.0)
     set_field_value(driver, "#minbAmtEnd", minb_amt_end_value, "최저가격 상한")
     time.sleep(2)
@@ -1562,7 +1586,7 @@ def apply_filters_pa(driver, minb_amt_end_value, prptdvsn_value,
     set_field_value(driver, "#prptDvsn", prptdvsn_value, f"[{TYPE_B_LABEL}] 자산구분")
     time.sleep(1.0)
     # (2026-10-04 변경) 경매(apply_filters)와 동일하게 하한을 3억 고정값으로.
-    set_field_value(driver, "#minbAmtBgn", str(DEFAULT_MINB_AMT_BGN), f"[{TYPE_B_LABEL}] 최저가격 하한(2억 고정)")
+    set_field_value(driver, "#minbAmtBgn", str(CURRENT_MINB_BGN["v"]), f"[{TYPE_B_LABEL}] 최저가격 하한")
     time.sleep(1.0)
     set_field_value(driver, "#minbAmtEnd", str(minb_amt_end_value), f"[{TYPE_B_LABEL}] 최저가격 상한")
     time.sleep(2.0)
@@ -3159,13 +3183,14 @@ def main():
     # 수집이 끝나면 같은 탭에 이어서 공매(PA)도 PA_CTGR_MAP 매핑으로 수집한다(등기부상세
     # 추출은 경매만 지원 - 파일 상단 docstring 7/9번 참고).
     minb_amt_end_value = prompt_minb_amt_end()
+    base_minb_amt_end_value = minb_amt_end_value
     area_pyeong_end = None   # (2026-12-13) 건물면적 조건 삭제
 
     login_id, login_pw = LOGIN_ID, LOGIN_PW
 
     print(f"\n검색 조건: 물건종류={'+'.join(l for _, l in CTGR_OPTIONS_CA)}(경매+공매), "
           f"매각기일={start_date_str}~{end_date_str}(진행물건), "
-          f"최저가격={DEFAULT_MINB_AMT_BGN:,}~{int(minb_amt_end_value):,}원, "
+          "최저가격·지역은 종류별(공장·공매 산업용: 전국 2억~10억, 나머지: 강원·충북 1억~5억), "
           "건물면적 제한 없음, 유찰횟수=1~2회만")
     if FETCH_DETAIL_DOCS and pdfplumber is None:
         print("경고: pdfplumber 모듈이 설치되어 있지 않아 PDF 텍스트 추출이 동작하지 않습니다.")
@@ -3194,6 +3219,10 @@ def main():
 
         for ctgr_value, ctgr_label in CTGR_OPTIONS_CA:
             tab_name = f"{오늘날짜_숫자만}_{ctgr_label}"
+            label_regions, label_bgn, label_end = condition_for(ctgr_label)
+            CURRENT_MINB_BGN["v"] = label_bgn
+            minb_amt_end_value = base_minb_amt_end_value if label_end is None else str(label_end)
+            print(f"[{ctgr_label}] 조건: 지역={'전국' if not label_regions else '/'.join(label_regions)}, 최저가 {label_bgn:,}~{int(minb_amt_end_value):,}원")
             print(f"\n{'='*70}\n[{ctgr_label}] 구글시트 탭 '{tab_name}' 수집 시작\n{'='*70}")
 
             # (v2 수정) 앞 물건종류의 공매 수집이 끝나면 브라우저가 공매 목록 화면에 있다. 경매 목록 화면으로
@@ -3301,6 +3330,10 @@ def main():
                             # 행(None)은 "200평 이하만"이라는 요청 취지상 보수적으로 제외한다.
                             건물면적_평_값 = data[-1]
                             if area_pyeong_end is not None and (건물면적_평_값 is None or 건물면적_평_값 > area_pyeong_end):
+                                total_skip_area += 1
+                                continue
+
+                            if not region_ok(data[2], label_regions):   # (2026-12-13) 종류별 지역 조건
                                 total_skip_area += 1
                                 continue
 
@@ -3470,6 +3503,10 @@ def main():
                                         total_skip_area += 1
                                         continue
 
+                                    if not region_ok(data[2], label_regions):   # (2026-12-13) 종류별 지역 조건
+                                        total_skip_area += 1
+                                        continue
+
                                     유찰횟수_m = re.search(r"유찰\s*(\d+)\s*회", data[6] or "")
                                     유찰횟수_값 = int(유찰횟수_m.group(1)) if 유찰횟수_m else 0
                                     if not (1 <= 유찰횟수_값 <= 2):
@@ -3578,7 +3615,7 @@ def main():
                         "이번실행_신규건수": total_new_count,
                         "이번실행_건너뛴기존건수": total_skip_existing,
                         "검증결과": ("OK" if sync_ok else "저장실패(로그 참고)") + (" / 컬럼이상: " + "; ".join(health_notes) if health_notes else ""),
-                        "비고": f"건물면적 제외 {total_skip_area}건(조건 없음), "
+                        "비고": f"지역 조건 제외 {total_skip_area}건, "
                                 f"유찰횟수(1~2회 아님) 제외 {total_skip_fail_count}건, "
                                 f"등기부상세 탭 '{registry_tab_name}' {len(registry_detail_rows)}건",
                     })

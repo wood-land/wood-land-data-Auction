@@ -146,6 +146,17 @@ class FactoryCrawlerSameBehaviorTest(unittest.TestCase):
         self.assertEqual(F.calc_interest_overdue_days(ref, "2025-10-20"), 473)
         self.assertIsNone(F.parse_date_prefix("없음"))
 
+    def test_region_conditions(self):
+        """종류별 지역·최저가 조건(2026-12-13): 공장·공매 산업용은 전국 2억~10억, 나머지는 강원·충북 1억~5억"""
+        self.assertEqual(F.condition_for("공장"), (None, 200000000, None))
+        r, bgn, end = F.condition_for("근린상가")
+        self.assertEqual((bgn, end), (100000000, 500000000))
+        self.assertTrue(F.region_ok("강원특별자치도 원주시 문막읍 건등리 1063", r))
+        self.assertTrue(F.region_ok("충청북도 충주시 단월동 521-3", r))
+        self.assertFalse(F.region_ok("경기도 수원시 팔달구", r))
+        self.assertFalse(F.region_ok("", r))
+        self.assertTrue(F.region_ok("경기도 수원시", None))
+
 
 if __name__ == "__main__":
     unittest.main()
