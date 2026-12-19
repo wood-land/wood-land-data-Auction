@@ -211,6 +211,8 @@ _kakao_key_warned = False
 KAKAO_BREAKER_FAILS = int(os.environ.get("KAKAO_BREAKER_FAILS", "5"))
 KAKAO_BREAKER_COOLDOWN = int(os.environ.get("KAKAO_BREAKER_COOLDOWN", "600"))
 KAKAO_TIMEOUT = (4, 8)   # (연결, 읽기) 초
+PNU_BLANK_ALERT_MIN = int(os.environ.get("PNU_BLANK_ALERT_MIN", "20"))      # PNU 빈 행이 이 건수 이상이고
+PNU_BLANK_ALERT_RATIO = float(os.environ.get("PNU_BLANK_ALERT_RATIO", "0.1"))  # 이 비율 이상이면 알림(실패 표시)
 _kakao_lock = threading.Lock()
 _kakao_net_fails = 0
 _kakao_open_until = 0.0
@@ -268,6 +270,25 @@ def _clean_address_for_pnu(address):
     addr = re.sub(r"외\s*\d+\s*필지", "", addr)        # "외 3필지" 표기 제거
     addr = re.sub(r"\([^)]*\)\s*$", "", addr).strip()  # 끝의 괄호 설명 제거
     return addr
+
+
+def pnu_blank_stats(values):
+    """시트 값(헤더 포함 2차원 목록)에서 필지별 주소는 있는데 pnu 가 빈 행 수와 주소 있는 전체 행 수를 센다."""
+    if not values:
+        return 0, 0
+    head = [str(h).strip() for h in values[0]]
+    if "pnu" not in head or "필지별 주소" not in head:
+        return 0, 0
+    pi, ai = head.index("pnu"), head.index("필지별 주소")
+    blank = total = 0
+    for r in values[1:]:
+        addr = str(r[ai]).strip() if ai < len(r) else ""
+        if not addr:
+            continue
+        total += 1
+        if not (str(r[pi]).strip() if pi < len(r) else ""):
+            blank += 1
+    return blank, total
 
 
 def lookup_pnu(address):
@@ -3881,6 +3902,20 @@ def main():
             print(f"\n[종료 코드] 마감({RUN_DEADLINE_MINUTES:g}분) 도달로 일부만 수집했지만(" + "; ".join(incomplete_notes) +
                   ") 시트 합치기·건수검증은 정상이라 실패로 표시하지 않습니다. 이어지는 보충 실행이 나머지를 수집합니다.")
             print("::warning::수집이 마감 시간에 도달해 일부만 수집됨 - 이어지는 보충 실행(토요일 새벽)이 마무리합니다")
+
+        # (2026-12-19) PNU 가 빈 행이 많으면(카카오 연결 실패 등) 알림이 가도록 실패로 표시한다. 데이터는 저장돼 있다.
+        # 국내 IP PC 에서 로컬 'PNU 보완' 코드(500_local/52. 경공매 추출/01_3 ...)를 돌리면 시트의 빈 PNU 가 채워진다.
+        if GOOGLE_SHEETS_ENABLED and current_week_ws is not None:
+            try:
+                _blank, _total = pnu_blank_stats(current_week_ws.get_all_values())
+                print(f"[PNU 점검] 주소 있는 {_total}행 중 PNU 빈 행 {_blank}건 (카카오 건너뜀 {_kakao_skipped}건, 지번불일치 {_kakao_mismatch}건)")
+                if _blank >= PNU_BLANK_ALERT_MIN and _total and _blank / _total >= PNU_BLANK_ALERT_RATIO:
+                    print(f"::error::PNU 빈 행 {_blank}/{_total}건 - 카카오 연결 실패 의심. 국내 PC 에서 로컬 PNU 보완 코드를 실행하세요")
+                    sys.exit(1)
+            except SystemExit:
+                raise
+            except Exception as _e:
+                print(f"[PNU 점검] 확인 실패(무시): {type(_e).__name__}: {_e}")
 
         # (2026-11-23) 열이 비정상으로 비었으면(화면 구조 변경 의심) 데이터는 저장됐지만 실행을 실패로 표시해 알림이 가게 한다.
         if health_notes:

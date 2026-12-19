@@ -103,6 +103,13 @@ class PnuTest(unittest.TestCase):
         self.assertIsNone(C._query_jibun("충청북도 충주시 용전리 일원"))
         self.assertTrue(C._jibun_agrees("충청북도 충주시 용전리 일원", addr(5, 1)))
 
+    def test_blank_stats(self):
+        vals = [["a", "필지별 주소", "pnu"], ["1", "충주 1-1", ""], ["2", "충주 2-1", "4311310100100020001"],
+                ["3", "", ""], ["4", "충주 3-1"]]
+        self.assertEqual(C.pnu_blank_stats(vals), (2, 3))
+        self.assertEqual(C.pnu_blank_stats([]), (0, 0))
+        self.assertEqual(C.pnu_blank_stats([["a", "b"]]), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
