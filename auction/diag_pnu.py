@@ -54,26 +54,36 @@ def kakao(rounds=15):
 
 
 def vworld():
-    hdr = {"Referer": VD if VD.startswith("http") else "https://" + VD} if VD else {}
-    for a in ADDRS:
-        t = time.time()
-        try:
-            r = requests.get("https://api.vworld.kr/req/address", headers=hdr, timeout=15, params={
-                "service": "address", "request": "getcoord", "version": "2.0", "crs": "epsg:4326",
-                "address": a, "refine": "true", "simple": "false", "format": "json", "type": "PARCEL", "key": VK})
-            j = r.json().get("response", {})
-            res = j.get("result") or {}
-            st = (res.get("refined") or {}).get("structure")
-            pt = res.get("point")
-            p(f"[VWorld 주소] {a} -> {j.get('status')} {time.time()-t:.2f}s 구조={json.dumps(st, ensure_ascii=False)} 좌표={'있음' if pt else '없음'}")
-            if pt:
-                r2 = requests.get("https://api.vworld.kr/req/data", headers=hdr, timeout=15, params={
-                    "service": "data", "request": "GetFeature", "data": "LP_PA_CBND_BUBUN", "key": VK,
-                    "geomFilter": f"POINT({pt['x']} {pt['y']})", "geometry": "false", "size": "1", "format": "json"})
-                feats = (((r2.json().get("response") or {}).get("result") or {}).get("featureCollection") or {}).get("features") or []
-                p(f"   [VWorld 필지] HTTP {r2.status_code} PNU={(feats[0]['properties'].get('pnu') if feats else None)} 지번={(feats[0]['properties'].get('jibun') if feats else None)}")
-        except Exception as e:
-            p(f"[VWorld] {a} {type(e).__name__} {time.time()-t:.2f}s")
+    """VWorld 주소->좌표->필지. 실패 원인을 알 수 있게 HTTP 상태·응답 앞부분·예외 내용을 모두 찍는다(키는 찍지 않음)."""
+    p(f"[VWorld] 키 설정={'있음' if VK else '없음'} 도메인 설정={'있음' if VD else '없음'}")
+    variants = [("Referer 있음", {"Referer": VD if VD.startswith("http") else "https://" + VD} if VD else {}),
+                ("Referer 없음", {})]
+    for label, hdr in variants:
+        for a in ADDRS[:2]:
+            t = time.time()
+            try:
+                r = requests.get("https://api.vworld.kr/req/address", headers=hdr, timeout=15, params={
+                    "service": "address", "request": "getcoord", "version": "2.0", "crs": "epsg:4326",
+                    "address": a, "refine": "true", "simple": "false", "format": "json", "type": "PARCEL", "key": VK})
+                body = r.text.replace(VK, "***")[:300] if VK else r.text[:300]
+                p(f"[VWorld 주소/{label}] {a} HTTP {r.status_code} {time.time()-t:.2f}s Content-Type={r.headers.get('Content-Type')} 본문={body!r}")
+                try:
+                    j = r.json().get("response", {})
+                except Exception:
+                    continue
+                res = j.get("result") or {}
+                pt = res.get("point")
+                st = (res.get("refined") or {}).get("structure")
+                p(f"   상태={j.get('status')} 구조={json.dumps(st, ensure_ascii=False)} 좌표={'있음' if pt else '없음'}")
+                if pt:
+                    r2 = requests.get("https://api.vworld.kr/req/data", headers=hdr, timeout=15, params={
+                        "service": "data", "request": "GetFeature", "data": "LP_PA_CBND_BUBUN", "key": VK,
+                        "geomFilter": f"POINT({pt['x']} {pt['y']})", "geometry": "false", "size": "1", "format": "json"})
+                    feats = (((r2.json().get("response") or {}).get("result") or {}).get("featureCollection") or {}).get("features") or []
+                    p(f"   [VWorld 필지] HTTP {r2.status_code} PNU={(feats[0]['properties'].get('pnu') if feats else None)}")
+            except Exception as e:
+                msg = str(e).replace(VK, "***") if VK else str(e)
+                p(f"[VWorld 주소/{label}] {a} {type(e).__name__} {time.time()-t:.2f}s {msg[:300]}")
 
 
 if __name__ == "__main__":
