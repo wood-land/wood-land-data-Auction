@@ -1,0 +1,27 @@
+name: diag-pnu
+
+# 러너(GitHub Actions)에서 카카오·VWorld 연결 시험. 읽기 전용: 저장소·DB 에 쓰지 않는다. 키 값은 출력하지 않는다.
+# 2026-12-19 경매 수집이 카카오 ConnectTimeout 으로 느려진 원인 확인용.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Diagnose
+        env:
+          KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
+          VWORLD_API_KEY: ${{ secrets.VWORLD_API_KEY }}
+          VWORLD_DOMAIN: ${{ secrets.VWORLD_DOMAIN }}
+        run: python auction/diag_pnu.py
