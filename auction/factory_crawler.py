@@ -1947,7 +1947,8 @@ def extract_raw_pdf_url(data_param):
     m = re.search(r"[?&]file=([^&]+)", data_param)
     if not m:
         return None
-    file_path = m.group(1)
+    # file= 값이 %2Finc%2Ffile.php%2F... 처럼 인코딩돼 오면 풀어야 404가 안 난다
+    file_path = unquote(m.group(1))
     if not file_path.startswith("/"):
         file_path = "/" + file_path
     return SITE_BASE + file_path
