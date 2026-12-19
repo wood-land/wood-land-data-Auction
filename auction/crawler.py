@@ -19,6 +19,7 @@ import random
 import io
 import base64
 import traceback
+import threading
 from urllib.parse import parse_qs, unquote
 
 import requests
@@ -203,6 +204,63 @@ _PNU_CACHE = {}
 _PNU_REASON = {}   # 실패한 주소 -> 실패 사유(원인 파악용 로그)
 _KAKAO_SESSION = None
 _kakao_key_warned = False
+# (2026-12-19) 카카오 연결 불가 차단기: 러너에서 dapi.kakao.com 이 ConnectTimeout 으로 몇 시간씩 막히면
+# 주소 1개당 약 33초(10초x3회+대기)가 걸려 수집이 320분 마감 안에 끝나지 못했다(처리 517/8,961건).
+# 통신 오류가 연속 KAKAO_BREAKER_FAILS 번 나면 KAKAO_BREAKER_COOLDOWN 초 동안 카카오 호출을 건너뛴다.
+# 건너뛴 주소는 캐시하지 않고 PNU 를 빈 값으로 둔다 -> 다음 수집 때 PNU_BACKFILL_EXISTING 이 채운다.
+KAKAO_BREAKER_FAILS = int(os.environ.get("KAKAO_BREAKER_FAILS", "5"))
+KAKAO_BREAKER_COOLDOWN = int(os.environ.get("KAKAO_BREAKER_COOLDOWN", "600"))
+KAKAO_TIMEOUT = (4, 8)   # (연결, 읽기) 초
+_kakao_lock = threading.Lock()
+_kakao_net_fails = 0
+_kakao_open_until = 0.0
+_kakao_skipped = 0
+_kakao_mismatch = 0
+
+
+def _kakao_breaker_open():
+    global _kakao_skipped
+    with _kakao_lock:
+        if time.time() < _kakao_open_until:
+            _kakao_skipped += 1
+            return True
+    return False
+
+
+def _kakao_net_result(ok):
+    """통신 성공/실패를 기록한다. 연속 실패가 한도에 닿으면 차단기를 연다."""
+    global _kakao_net_fails, _kakao_open_until
+    with _kakao_lock:
+        if ok:
+            _kakao_net_fails = 0
+            return
+        _kakao_net_fails += 1
+        if _kakao_net_fails >= KAKAO_BREAKER_FAILS and time.time() >= _kakao_open_until:
+            _kakao_open_until = time.time() + KAKAO_BREAKER_COOLDOWN
+            _kakao_net_fails = 0
+            print(f"[PNU] 카카오 연결이 연속 {KAKAO_BREAKER_FAILS}번 실패해 {KAKAO_BREAKER_COOLDOWN // 60}분 동안 "
+                  f"카카오 조회를 건너뜁니다(PNU 는 빈 값, 다음 수집 때 채워짐).")
+
+
+def _query_jibun(addr):
+    """조회 주소 끝의 지번 -> (산여부, 본번, 부번). 지번이 없으면 None."""
+    m = re.search(r"(산)?\s*(\d+)(?:-(\d+))?\s*$", addr)
+    if not m:
+        return None
+    return (1 if m.group(1) else 0, int(m.group(2)), int(m.group(3) or 0))
+
+
+def _jibun_agrees(addr, a):
+    """카카오 결과가 조회한 지번과 같은지. 본번·부번·산여부가 다르면 다른 필지를 잘못 집은 것이다."""
+    q = _query_jibun(addr)
+    if q is None:
+        return True
+    try:
+        main_no = int(str(a.get("main_address_no") or "0"))
+        sub_no = int(str(a.get("sub_address_no") or "0") or 0)
+    except ValueError:
+        return False
+    return q == (1 if a.get("mountain_yn") == "Y" else 0, main_no, sub_no)
 
 
 def _clean_address_for_pnu(address):
@@ -225,6 +283,8 @@ def lookup_pnu(address):
         return ""
     if addr in _PNU_CACHE:
         return _PNU_CACHE[addr]
+    if _kakao_breaker_open():
+        return ""   # 캐시하지 않는다(차단기가 풀린 뒤 다시 조회할 수 있게)
     if _KAKAO_SESSION is None:
         _KAKAO_SESSION = requests.Session()
 
@@ -234,7 +294,8 @@ def lookup_pnu(address):
         try:
             r = _KAKAO_SESSION.get(
                 KAKAO_ADDR_URL, headers={"Authorization": f"KakaoAK {KAKAO_REST_API_KEY}"},
-                params={"query": addr}, timeout=10)
+                params={"query": addr}, timeout=KAKAO_TIMEOUT)
+            _kakao_net_result(True)
             if r.status_code == 429:
                 reason = "카카오429(호출한도)"
                 time.sleep(1.5 * (attempt + 1))
@@ -256,6 +317,10 @@ def lookup_pnu(address):
             main_no = str(a.get("main_address_no") or "").strip()
             if len(b_code) < 10:
                 reason = "법정동코드없음"
+            elif not _jibun_agrees(addr, a):
+                global _kakao_mismatch
+                _kakao_mismatch += 1
+                reason = f"지번불일치(조회 '{addr}' / 결과 '{a.get('address_name')}')"
             elif not main_no.isdigit() or int(main_no) <= 0:
                 reason = "본번없음(번지 미기재)"
             else:
@@ -267,10 +332,15 @@ def lookup_pnu(address):
             break
         except Exception as e:
             reason = f"통신오류({type(e).__name__})"
+            _kakao_net_result(False)
+            if _kakao_breaker_open():
+                return ""   # 방금 차단기가 열렸다: 이 주소도 캐시하지 않고 건너뜀
             if attempt == 2:
-                print(f"[PNU] 카카오 조회 실패: '{addr}' -> {type(e).__name__}: {e}")
+                print(f"[PNU] 카카오 조회 실패: '{addr}' -> {type(e).__name__}: {str(e)[:120]}")
             else:
                 time.sleep(1.0 * (attempt + 1))
+    if reason.startswith("통신오류"):
+        return ""   # 통신 실패는 캐시하지 않는다(다음에 다시 시도)
     _PNU_CACHE[addr] = pnu
     if not pnu:
         _PNU_REASON[addr] = reason
