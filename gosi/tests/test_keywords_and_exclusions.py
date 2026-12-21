@@ -113,3 +113,12 @@ class ExcludedBoardsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConstructionOrderBlacklistTest(unittest.TestCase):
+    def test_gongsa_balju_is_blacklisted(self):
+        from core.board_crawler import matches_blacklist
+        from cities._shared import DEFAULT_BLACKLIST
+        self.assertTrue(matches_blacklist("공사 발주 [보령 문화테마파크 조성사업(건축)]_차수", DEFAULT_BLACKLIST))
+        self.assertTrue(matches_blacklist("공사발주[보령 문화테마파크 조성사업(통신)] 투찰시간변경", DEFAULT_BLACKLIST))
+        self.assertFalse(matches_blacklist("보상계획 공고(진안 부귀교차로)", DEFAULT_BLACKLIST))
