@@ -428,7 +428,62 @@ def pdf_text(data):
     return " ".join(parts)
 
 
+def _squash_cell(t):
+    return "".join((t or "").split())
+
+
+def split_side_by_side(grid):
+    """한 줄에 같은 표가 좌우로 나란히 붙은 시트(머리글 '지번' 이 한 줄에 둘 이상)를 위아래로 이어 붙인 표 하나로 편다.
+    2026-12-21: 충북도청 문방천 문방지구 '사유지출력' 시트가 왼쪽(0~9열)·오른쪽(11~20열)에 토지조서 두 벌을 나란히 인쇄해, 한 표로 읽으면
+    소재지가 '충청북도 청주시 산군청안면 문방리금신리 926' 처럼 두 표의 칸이 섞였다(소유자 주소 '청주시'·'괴산군 청안면' 포함).
+    블록 폭은 '지번' 열 간격, 첫 블록 시작은 머리글 줄에서 처음 글자가 있는 열이다. 나란한 표가 아니면 그대로 돌려준다."""
+    if not grid or len(grid) < 3:
+        return grid
+    hdr_i, jb_cols = None, []
+    for i, row in enumerate(grid[:10]):
+        cols = [c for c, v in enumerate(row) if _squash_cell(v) == "지번"]
+        if len(cols) >= 2:
+            hdr_i, jb_cols = i, cols
+            break
+    if hdr_i is None:
+        return grid
+    period = jb_cols[1] - jb_cols[0]
+    if period < 4 or any(b - a != period for a, b in zip(jb_cols, jb_cols[1:])):
+        return grid
+    head_rows = grid[:hdr_i + 1]
+    start0 = min((c for r in head_rows for c, v in enumerate(r) if v), default=0)
+    if jb_cols[0] - start0 < 0 or jb_cols[0] - start0 >= period:
+        return grid
+    n = len(jb_cols)
+    # 자료 시작 줄: 첫 블록의 지번 칸에 숫자가 처음 나오는 줄
+    data0 = next((i for i in range(hdr_i + 1, len(grid)) if re.search(r"\d", grid[i][jb_cols[0]] or "")), None)
+    if data0 is None:
+        return grid
+    width = len(grid[0])
+    out = Grid()
+    out.heading = getattr(grid, "heading", "")
+    for r in grid[:data0]:  # 머리글 줄(첫 블록 칸만)
+        out.append(list(r[start0:start0 + period]))
+    for b in range(n):
+        lo = start0 + b * period
+        for r in grid[data0:]:
+            seg = list(r[lo:lo + period])
+            if len(seg) < period:
+                seg += [""] * (period - len(seg))
+            if any(seg):
+                out.append(seg)
+    return out
+
+
 def local_grids(ext, data):
+    """원본 파일 바이트 -> [(쪽, 표번호, grid), ...]. 한 줄에 좌우로 나란한 표는 하나로 편다(split_side_by_side)."""
+    res = _local_grids_raw(ext, data)
+    if not res:
+        return res
+    return [(a, b, split_side_by_side(g)) for a, b, g in res]
+
+
+def _local_grids_raw(ext, data):
     """원본 파일 바이트 -> [(쪽, 표번호, grid), ...]. 지원하지 않는 형식이면 None.
 
     hwpx/docx/xlsx 는 zip 컨테이너(PK 서명)여야 하는데, 확장자만 .hwpx 이고 실제로는
@@ -608,6 +663,12 @@ def classify_heads(grid, hdr_rows):
             continue
         if R["div"].search(h):
             cols["div"].append(c)
+    # 소재지 열이 '소재지>기정'(종전) + '소재지>변경' 둘이면 행정구역 경계변경으로 읍면동 이름이 바뀐 표다. 지금 이름은 변경 열이므로 기정 열은 뺀다.
+    # 둘을 이으면 '신기동북정동 496-5' 가 되어 PNU 변환이 실패한다(양산 신기2지구 도시개발 지형도면 고시 실측 2026-12-21: 74필지가 미해결).
+    old_loc = [c for c in cols["loc"] if {"기정", "종전", "당초"} & set(heads[c].split(">")[1:])]
+    new_loc = [c for c in cols["loc"] if "변경" in heads[c].split(">")[1:]]
+    if old_loc and new_loc:
+        cols["loc"] = [c for c in cols["loc"] if c not in old_loc]
     inc = cols.pop("area_incl_all", [])
     if inc:
         pref = [c for c in inc if "변경" in heads[c]] or [c for c in inc if heads[c].endswith(">계")]
