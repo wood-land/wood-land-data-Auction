@@ -676,7 +676,9 @@ def classify_heads(grid, hdr_rows):
     prefix = ""
     for c in cols["loc"]:
         m = re.search(r"\(([^)]{2,20})\)", raws[c])
-        if m:
+        # '소재지(시,군, 읍,면,동,리)' 의 괄호는 열 설명이지 지역이 아니다(함안군 내송소하천 편입토지조서 실측 2026-12-21: 소재지 앞에 붙어
+        # '시,군, 읍,면,동,리 남해군 남해읍 평현리' 가 되어 변환이 실패했다). 쉼표로 나열한 말이거나 시·군·구·읍·면·동·리로 끝나는 두 글자 이상 말이 없으면 버린다.
+        if m and not re.search(r"[,，]", m.group(1)) and re.search(r"[가-힣]{2,}[시군구읍면동리도]", m.group(1)):
             prefix = clean(m.group(1))
     cols["loc_prefix"] = prefix
     # '지번>당초' + '지번>편입' 두 열이면 편입 지번이 보상 대상 필지다(공고문의 '16필지' 도 편입 지번 개수). 분할전/분할후 표와 같게
@@ -866,11 +868,16 @@ def rows_by_cols(grid, hdr, cols, heads, ctx):
 
         def add(t):
             t = clean(t)
+            # '서  면'·'동  면' 처럼 한 글자 이름과 읍·면 사이가 벌어진 칸은 붙인다(함안군 내송소하천 조서 '남해군 서 면 대정리' 가 '서면' 이 아니라
+            # '함안군 남해군서면' 으로 뭉개졌다, 2026-12-21)
+            t = re.sub(r"(?:(?<=\s)|^)([가-힣])\s+([읍면])(?=\s|$)", r"\1\2", t)
             if t and not is_ditto(t) and t not in parts and not re.fullmatch(r"[-–—]+", t):
                 parts.append(t)
 
         for c in cols["div"]:
-            if not re.fullmatch(r"[\d.\s]*", row[c] or ""):
+            # '구분' 열이 기정/변경(김해 대청공원 실시계획: '김해시 기정 신문 1002')·신규·편입 같은 상태 표시면 소재지가 아니다
+            if not re.fullmatch(r"[\d.\s]*", row[c] or "") and not re.fullmatch(
+                    r"(기정|변경|종전|당초|신규|신설|추가|폐지|삭제|존치|편입|제외|잔여|변경전|변경후|변경\s*전|변경\s*후)", squash(row[c] or "")):
                 add(row[c])
         for c in cols["loc"]:
             add(_split_loc_value(heads[c], row[c], ctx.get("notice_text", "")))
@@ -1021,8 +1028,9 @@ def norm_text(s):
 
 
 # 문서가 게시판 지자체와 다른 시·군을 직접 적은 소재지: [시도] 시|군 [구] [읍면] 동|리 (Regions._foreign_region)
+_METRO_SHORT = {"서울시": "서울특별시", "부산시": "부산광역시", "대구시": "대구광역시", "인천시": "인천광역시", "대전시": "대전광역시", "울산시": "울산광역시"}
 _FOREIGN_RE = re.compile(
-    r"(?:(?P<sido>[가-힣]{2,6}(?:특별시|광역시|특별자치시|특별자치도|도))\s*)?"
+    r"(?:(?P<sido>[가-힣]{2,6}(?:특별시|광역시|특별자치시|특별자치도|도)|서울시|부산시|대구시|인천시|대전시|울산시)\s*)?"
     r"(?P<sigun>[가-힣]{1,4}[시군])\s*(?P<gu>[가-힣]{1,4}구)?\s*"
     r"(?:(?P<eup>[가-힣]{1,4}[읍면])\s*)?(?P<dr>[가-힣]{1,5}\d?[동리])")
 
@@ -1282,6 +1290,8 @@ class Regions:
         if not m or m.group("sigun") == self.sigun_name:
             return None
         parts = [m.group(k) for k in ("sido", "sigun", "gu", "eup", "dr") if m.group(k)]
+        if parts and parts[0] in _METRO_SHORT:  # '부산시' -> '부산광역시' (양산시 동부산CC 고시의 '부산시 기장군 정관읍', 2026-12-21)
+            parts[0] = _METRO_SHORT[parts[0]]
         return {"region": " ".join(parts), "status": "CHECK",
                 "note": f"타 시군 표기({m.group('sigun')}): 게시판 지자체({self.sigun_name})와 달라 문서 표기 그대로 사용",
                 "eup": m.group("eup"), "dr": m.group("dr")}

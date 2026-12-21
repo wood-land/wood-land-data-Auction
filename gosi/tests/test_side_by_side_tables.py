@@ -79,3 +79,36 @@ class BoundaryChangeLocationTest(unittest.TestCase):
         rows = J.rows_from_grid(g, ctx)
         self.assertEqual([r["sojaeji"] for r in rows], ["양산시 북정동"] * 3)
         self.assertEqual([r["jibun_incl"] for r in rows], ["495", "495-7", "496"])
+
+
+def _rows(grid):
+    return J.rows_from_grid(grid, {"lastLoc": "", "prev": None, "debug": [], "tag": "t", "notice_text": ""})
+
+
+class HeaderAndDivisionTest(unittest.TestCase):
+    """2026-12-21 미해결 분석: 헤더 괄호가 열 설명이거나, 구분 열이 기정/변경이거나, 광역시 약칭이거나, 읍·면이 벌어진 표."""
+
+    def test_column_description_in_parentheses_is_not_a_place(self):
+        g = Grid([
+            ["일련번호", "소재지(시,군, 읍,면,동,리)", "지 번", "지목", "편입면적"],
+            ["번호", "", "", "", "(㎡)"],
+            ["1", "남해군 남해읍 평리", "1594", "구", "1358"],
+            ["2", "남해군 서 면 대정리", "1231-12", "답", "51"],
+        ])
+        got = [r["sojaeji"] for r in _rows(g)]
+        self.assertEqual(got, ["남해군 남해읍 평리", "남해군 서면 대정리"])
+
+    def test_division_column_with_status_words_is_ignored(self):
+        g = Grid([
+            ["연번", "구분", "소재지 (김해시)", "지번", "지목", "편입 면적"],
+            ["연번", "구분", "소재지 (김해시)", "지번", "지목", "(㎡)"],
+            ["1", "기정", "신문", "855", "전", "1,144"],
+            ["2", "변경", "신문", "856", "답", "231"],
+        ])
+        got = [r["sojaeji"] for r in _rows(g)]
+        self.assertEqual(got, ["김해시 신문", "김해시 신문"])
+
+    def test_metro_short_name_is_kept_as_metro(self):
+        from core.jose_extractor import Regions
+        r = Regions(sido_name="경상남도", sigun_name="양산시").resolve("부산시 기장군 정관읍 병산리")
+        self.assertEqual(r["region"], "부산광역시 기장군 정관읍 병산리")
