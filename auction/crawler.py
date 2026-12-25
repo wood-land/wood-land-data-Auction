@@ -2527,14 +2527,62 @@ def fetch_pdf_bytes_via_browser(driver, pdf_url, tid=None, timeout=25):
     return pdf_bytes
 
 
+_OWNER_ROLE_RE = re.compile(r"^(.*?)\s*\((공유자|소유자)\)")
+_OWNER_REGNO_RE = re.compile(r"\d{6}-[\d*]{7}")
+
+
+def parse_owner_table_rows(tables):
+    """pdfplumber 표(행 목록의 목록) → 소유지분현황 표의 소유자 행.
+    반환: [(이름, 구분(공유자/소유자), 등록번호, 지분, 순위번호), ...]
+    표 머리글에 의존하지 않고 '이름 (공유자)' 칸이 있는 행만 읽는다(여러 쪽에 걸친 표도 같은 방식).
+    순위번호는 같은 행 마지막 칸이 숫자·쉼표뿐일 때의 값('1, 2,\n3' → '1,2,3')."""
+    out = []
+    for table in tables or []:
+        for row in table or []:
+            cells = [re.sub(r"\s+", " ", str(c or "")).strip() for c in (row or [])]
+            idx = next((i for i, c in enumerate(cells) if _OWNER_ROLE_RE.match(c)), None)
+            if idx is None:
+                continue
+            m = _OWNER_ROLE_RE.match(cells[idx])
+            name, role = m.group(1).strip(), m.group(2)
+            rest = [c for j, c in enumerate(cells) if j != idx and c]
+            regno = next((c.replace(" ", "") for c in rest if _OWNER_REGNO_RE.fullmatch(c.replace(" ", ""))), "")
+            share = next((c for c in rest if "분의" in c), "")
+            rank = ""
+            if rest and re.fullmatch(r"[\d,\s]+", rest[-1]):
+                rank = re.sub(r"\s+", "", rest[-1]).strip(",")
+            out.append((name, role, regno, share, rank))
+    return out
+
+
+def format_owner_table_block(rows):
+    """소유자 행 → 토지등기_요약 칸 끝에 덧붙이는 구조화 블록(없으면 빈 문자열).
+    211 의 parse_owner_table() 이 이 형식을 읽는다. (기존 등기부 원문 파싱과 겹치지 않는 형식)"""
+    if not rows:
+        return ""
+    lines = ["[소유자표 v1] 이름|구분|등록번호|지분|순위번호"]
+    for r in rows:
+        lines.append("#소유자|" + "|".join(str(x).replace("|", "/") for x in r))
+    return "\n".join(lines)
+
+
 def extract_registry_summary_from_pdf(pdf_bytes):
     if not pdf_bytes or pdfplumber is None:
         return ""
+    owner_tables = []
     try:
         with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
             if not pdf.pages:
                 return ""
             page_texts = [(page.extract_text() or "") for page in pdf.pages]
+            # [v40] 소유자표(순위번호 포함): 표 추출이 실패해도 기존 요약은 그대로 돌려준다
+            try:
+                start = next((i for i, t in enumerate(page_texts) if "주요 등기사항 요약" in t), len(pdf.pages) - 1)
+                for page in pdf.pages[start:]:
+                    owner_tables.extend(page.extract_tables() or [])
+            except Exception as e:
+                print(f"  소유자표 추출 건너뜀: {e}")
+                owner_tables = []
     except Exception as e:
         print(f"  토지등기 PDF 파싱 오류: {e}")
         return ""
@@ -2555,9 +2603,13 @@ def extract_registry_summary_from_pdf(pdf_bytes):
         full_text,
         re.DOTALL,
     )
-    if m:
-        return m.group(0).strip()
-    return full_text
+    text = m.group(0).strip() if m else full_text
+    try:
+        block = format_owner_table_block(parse_owner_table_rows(owner_tables))
+    except Exception as e:
+        print(f"  소유자표 정리 건너뜀: {e}")
+        block = ""
+    return (text + "\n" + block) if block else text
 
 
 def extract_parcel_texts(soup):
