@@ -224,6 +224,10 @@ def _main(use_git, rec, reread=False):
             status = "timeout"
         rec["regions"][region] = {"status": status, "minutes": round((time.time() - t0) / 60, 1)}
         db_files.append(f"{DB_SUBDIR}/{name}")
+        if use_git:
+            # 지역 하나가 끝날 때마다 바로 올린다(창을 닫거나 전원이 꺼져도 그때까지의 결과는 DB 에 남는다, 2026-12-26 사용자 지시).
+            # 실패해도 수집은 계속하고, 마지막 [4/4] 에서 남은 것을 다시 올린다
+            commit_push(DATA, [db_files[-1]], f"chore: 국내 IP 로컬 수집 결과 갱신 ({region}) [{pc}]", f"DB 저장소·{region}")
 
     code_files = [os.path.relpath(str(f), HERE) for f in (B.AUTO_FILE, B.REJECTED_FILE) if f.exists()]
     # 등록 목록이 바뀌었으면 함께 올려야 Actions 가 그 지자체를 건너뛴다(거절 기록도 공유)
