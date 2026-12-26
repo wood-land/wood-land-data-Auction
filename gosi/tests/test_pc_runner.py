@@ -154,3 +154,48 @@ class RunLog(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommitIdentityTest(unittest.TestCase):
+    def _repo(self, with_identity):
+        import subprocess, tempfile
+        d = tempfile.mkdtemp()
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+               "GIT_CONFIG_NOSYSTEM": "1", "HOME": d, "USERPROFILE": d}
+        self._env = env
+        subprocess.run(["git", "init", "-q", d], check=True, env=env)
+        if with_identity:
+            subprocess.run(["git", "config", "user.name", "x"], cwd=d, env=env)
+            subprocess.run(["git", "config", "user.email", "x@x"], cwd=d, env=env)
+        return d
+
+    def test_fallback_identity_when_unset(self):
+        import run_blocked_local as R
+        d = self._repo(False)
+        old = dict(os.environ); os.environ.update(self._env)
+        try:
+            self.assertEqual(R.identity_args(d), R.FALLBACK_IDENTITY)
+        finally:
+            os.environ.clear(); os.environ.update(old)
+
+    def test_no_fallback_when_set(self):
+        import run_blocked_local as R
+        d = self._repo(True)
+        old = dict(os.environ); os.environ.update(self._env)
+        try:
+            self.assertEqual(R.identity_args(d), [])
+        finally:
+            os.environ.clear(); os.environ.update(old)
+
+    def test_commit_without_identity_succeeds_and_is_not_left_staged(self):
+        import subprocess, run_blocked_local as R
+        d = self._repo(False)
+        old = dict(os.environ); os.environ.update(self._env)
+        try:
+            open(os.path.join(d, "a.txt"), "w").write("1")
+            subprocess.run(["git", "add", "a.txt"], cwd=d)
+            rc = subprocess.run(["git"] + R.identity_args(d) + ["commit", "-qm", "t", "--", "a.txt"], cwd=d).returncode
+            self.assertEqual(rc, 0)
+            self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=d, capture_output=True, text=True).stdout.strip(), "")
+        finally:
+            os.environ.clear(); os.environ.update(old)

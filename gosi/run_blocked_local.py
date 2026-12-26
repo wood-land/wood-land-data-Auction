@@ -74,13 +74,28 @@ def has_changes(cwd, paths):
     return subprocess.run(["git", "diff", "--cached", "--quiet", "--"] + paths, cwd=cwd).returncode != 0
 
 
+FALLBACK_IDENTITY = ["-c", "user.name=wood-land-pc", "-c", "user.email=wood-land-pc@users.noreply.github.com"]
+
+
+def identity_args(cwd):
+    """저장소에 커밋 작성자(user.name·email)가 없으면 이번 커밋에만 쓸 대체 값을 돌려준다.
+    2026-12-22 pcmu 수집이 '작성자를 모른다'로 커밋에 실패해 결과가 add 만 된 채 올라가지 못했다(설정 변경 없이 해결)."""
+    def get(key):
+        r = subprocess.run(["git", "config", key], cwd=cwd, capture_output=True, text=True)
+        return r.stdout.strip()
+    return [] if get("user.name") and get("user.email") else FALLBACK_IDENTITY
+
+
 def commit_push(cwd, paths, message, label):
     """cwd 저장소에서 paths 만 커밋·푸시한다. 성공(또는 올릴 것 없음) True."""
     run(["git", "add", "--"] + paths, cwd)
     if not has_changes(cwd, paths):
         print(f"[{label}] 변경된 결과가 없어 올릴 것이 없습니다.")
         return True
-    run(["git", "commit", "-m", message, "--"] + paths, cwd)
+    if run(["git"] + identity_args(cwd) + ["commit", "-m", message, "--"] + paths, cwd) != 0:
+        # 커밋이 실패했는데 push 만 하면 'Everything up-to-date' 로 성공처럼 보인다(결과는 add 만 된 채 남는다)
+        print(f"\n[주의] [{label}] 커밋에 실패했습니다. 결과 파일은 이 PC 에 add 만 된 상태입니다.")
+        return False
     if run(["git", "push"], cwd) != 0:  # 그 사이 다른 커밋이 올라온 경우: 받아서 다시 올린다(파일이 달라 충돌 없음)
         if run(["git", "pull", "--rebase", "--autostash"], cwd) == 0 and run(["git", "push"], cwd) == 0:
             print(f"\n[{label}] 올리기 완료(재시도).")
