@@ -80,3 +80,50 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class _FakePage:
+    def __init__(self, text):
+        self._t = text
+
+    def extract_text(self):
+        return self._t
+
+    def extract_tables(self):
+        return []
+
+
+class _FakePdf:
+    def __init__(self, texts):
+        self.pages = [_FakePage(t) for t in texts]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _run_summary(texts):
+    import types
+    import crawler
+    old = crawler.pdfplumber
+    crawler.pdfplumber = types.SimpleNamespace(open=lambda _b: _FakePdf(texts))
+    try:
+        return crawler.extract_registry_summary_from_pdf(b"x")
+    finally:
+        crawler.pdfplumber = old
+
+
+def test_summary_header_with_spaces_found():
+    out = _run_summary(["표제부", "주 요 등 기 사 항 요 약\n1. 소유지분현황 ( 갑구 )\n김가 (공유자) 700101-******* 1/2 서울 1", "기 타 사 항"])
+    assert "김가 (공유자)" in out
+
+
+def test_summary_missing_returns_empty_not_last_page():
+    assert _run_summary(["표제부", "갑구", "기 타 사 항\n열람일시 35/35"]) == ""
+
+
+def test_summary_falls_back_to_owner_section():
+    out = _run_summary(["표제부", "1. 소유지분현황 ( 갑구 )\n이나 (공유자) 800101-******* 1/2 강원 2", "기타"])
+    assert "이나 (공유자)" in out

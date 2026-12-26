@@ -2593,10 +2593,17 @@ def extract_registry_summary_from_pdf(pdf_bytes):
             summary_start_idx = i
             break
 
+    if summary_start_idx is None:
+        # 글자 사이에 공백이 끼어 '주 요 등 기 사 항 요 약' 처럼 읽힌 경우도 찾는다
+        summary_start_idx = next((i for i, t in enumerate(page_texts) if "주요등기사항요약" in re.sub(r"\s+", "", t)), None)
+    if summary_start_idx is None:
+        # 요약 쪽이 없는 등기부(다필지 등): '소유지분현황' 이 적힌 첫 쪽부터. 그것도 없으면 마지막 쪽(기타사항)을 쓰지 않고 빈 값
+        summary_start_idx = next((i for i, t in enumerate(page_texts) if "소유지분현황" in re.sub(r"\s+", "", t)), None)
     if summary_start_idx is not None:
         full_text = "\n".join(page_texts[summary_start_idx:]).strip()
     else:
-        full_text = page_texts[-1].strip()
+        print("  등기 PDF 에서 '주요 등기사항 요약'·'소유지분현황' 을 찾지 못했습니다(요약 비움).")
+        return ""
 
     m = re.search(
         r"1\.\s*소유지분현황.*?(?=2\.\s*소유지분을\s*제외한|\Z)",
