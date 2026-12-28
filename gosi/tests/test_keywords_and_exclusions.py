@@ -53,6 +53,18 @@ class RiverZoneExclusionTest(unittest.TestCase):
             self.assertFalse(self._blocked(t), t)
 
 
+class RoadsideZoneExclusionTest(unittest.TestCase):
+    """제목에 '접도구역 지정'이 있으면 도로구역 결정과 함께 적혀 있어도 제외한다(사용자 지시 2026-12-28)."""
+
+    def test_jeopdo_designation_is_blocked(self):
+        from core.board_crawler import matches_blacklist
+        for t in ("접도구역지정(변경) 및 지형도면 고시(도매시장 시설현대화 교차로 신설사업)",
+                  "접도구역의 지정(변경) 고시",
+                  "지방도 702호선 도로구역 결정(변경), 접도구역 지정(변경) 및 지형도면 고시"):
+            self.assertTrue(matches_blacklist(t, DEFAULT_BLACKLIST), t)
+        self.assertFalse(matches_blacklist("지방도 702호선 도로구역 결정(변경) 및 지형도면 고시", DEFAULT_BLACKLIST))
+
+
 class CadastralResurveyExclusionTest(unittest.TestCase):
     """지적재조사지구 지정·변경·완료지구 고시는 제외한다(사용자 지시 2026-11-17)."""
 
