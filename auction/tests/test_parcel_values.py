@@ -149,6 +149,7 @@ class FactoryCrawlerSameBehaviorTest(unittest.TestCase):
     def test_region_conditions(self):
         """종류별 지역·최저가 조건(2026-12-13): 공장·공매 산업용은 전국 2억~10억, 나머지는 강원·충북 1억~5억"""
         self.assertEqual(F.condition_for("공장"), (None, 200000000, None))
+        self.assertEqual(F.condition_for("창고시설")[1:], (100000000, 700000000))   # 2026-12-30 상한 7억
         r, bgn, end = F.condition_for("근린상가")
         self.assertEqual((bgn, end), (100000000, 500000000))
         self.assertTrue(F.region_ok("강원특별자치도 원주시 문막읍 건등리 1063", r))

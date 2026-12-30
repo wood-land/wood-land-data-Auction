@@ -582,6 +582,7 @@ REGION_GWCB = ("강원", "충청북")
 CTGR_CONDITIONS = {
     '공장': (None, 200000000, None),
     '공매_산업용및기타특수용': (None, 200000000, None),   # (추정) 공장과 같은 성격이라 전국 2억~10억
+    '창고시설': (REGION_GWCB, 100000000, 700000000),   # (2026-12-30, 사용자 결정) 창고시설만 상한 7억(강원·충북)
 }
 CTGR_CONDITION_DEFAULT = (REGION_GWCB, 100000000, 500000000)
 MIN_FAIL_COUNT = int((os.environ.get("MIN_FAIL_COUNT") or "2").strip() or 2)   # 환경변수로 시험용 변경 가능(기본 2) # (2026-12-13, 사용자 결정) 유찰 2회 이상만 수집(예전: 1~2회만). 신건·유찰 1회는 제외, 3회 이상은 포함.
