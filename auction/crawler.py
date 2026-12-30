@@ -1794,7 +1794,9 @@ def get_driver():
         print("구글 크롬 실행 파일을 자동으로 찾지 못해 기본 설정으로 진행합니다.")
 
     service = Service()
-    return webdriver.Chrome(service=service, options=chrome_options)
+    driver = webdriver.Chrome(service=service, options=chrome_options)
+    driver.set_page_load_timeout(90)
+    return driver
 
 
 def dump_page_diag(driver, tag):
@@ -1816,20 +1818,53 @@ def dump_page_diag(driver, tag):
             pass
 
 
-def open_list_page(driver, url, tag="list", tries=3, wait=45):
-    """목록 화면을 열고 #lsTbody 가 나타날 때까지 기다린다. 못 열면 화면 진단을 남기고 간격을 늘려 다시 시도한다(마지막엔 예외를 그대로 올린다)."""
+class RestartableDriver:
+    """크롬이 응답을 멈추면 새 크롬으로 바꿔 끼울 수 있게 감싼 것(나머지 동작은 원래 driver 그대로)."""
+
+    def __init__(self, factory):
+        self._factory = factory
+        self._d = factory()
+        self.needs_login = False
+
+    def __getattr__(self, name):
+        return getattr(self._d, name)
+
+    def restart(self):
+        try:
+            self._d.quit()
+        except Exception:  # noqa: BLE001  멈춘 크롬은 종료도 실패할 수 있다
+            pass
+        self._d = self._factory()
+        self.needs_login = True   # 새 크롬은 로그인이 풀려 있다
+        print("[접속] 크롬을 새로 띄웠습니다.")
+
+
+_LOGIN = {}   # login() 에 넘긴 아이디·비밀번호(크롬을 새로 띄운 뒤 다시 로그인할 때 쓴다)
+
+
+def open_list_page(driver, url, tag="list", tries=4, wait=45):
+    """목록 화면을 열고 #lsTbody 가 나타날 때까지 기다린다. 못 열면 크롬을 새로 띄워 간격을 늘려 다시 시도한다(마지막엔 예외를 그대로 올린다)."""
     last = None
     for attempt in range(1, tries + 1):
         try:
             driver.get(url)
             wait_for_list(driver, timeout=wait)
+            if getattr(driver, "needs_login", False) and _LOGIN:
+                login(driver, _LOGIN["id"], _LOGIN["pw"])
+                driver.needs_login = False
+                driver.get(url)
+                wait_for_list(driver, timeout=wait)
             return
         except Exception as e:  # noqa: BLE001
             last = e
-            print(f"[접속] {tag} 목록 화면 열기 실패 ({attempt}/{tries}회): {type(e).__name__}: {str(e)[:160]}")
+            print(f"[접속] {tag} 목록 화면 열기 실패 ({attempt}/{tries}회): {type(e).__name__}: {str(e)[:160]}", flush=True)
             dump_page_diag(driver, f"{tag}_{attempt}")
             if attempt < tries:
-                time.sleep(30 * attempt)
+                time.sleep(60 * attempt)
+                try:
+                    driver.restart()
+                except Exception as e2:  # noqa: BLE001
+                    print(f"[접속] 크롬 다시 띄우기 실패: {e2}")
     raise last
 
 
@@ -1845,6 +1880,7 @@ def dismiss_alert_if_present(driver, tid=None):
 
 
 def login(driver, login_id, password):
+    _LOGIN.update(id=login_id, pw=password)
     if not login_id or not password:
         print("로그인 정보가 입력되지 않아 로그인을 건너뜁니다 (상세페이지 관련 항목은 비어있게 됩니다).")
         return False
@@ -2132,7 +2168,7 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
             raw_time = time_el.text.strip().strip("()")
             yy, mm, dd = raw_date.split(".")
             hh, mi = raw_time.split(":")
-            입찰일 = datetime(2000 + int(yy), int(mm), int(dd), int(hh), int(mi))
+            입찰일 = datetime(2000 + int(yy) % 100, int(mm), int(dd), int(hh), int(mi))
         except Exception:
             pass
 
@@ -3242,7 +3278,7 @@ def main():
         print("경고: pdfplumber 모듈이 설치되어 있지 않아 PDF 텍스트 추출이 동작하지 않습니다.")
     print()
 
-    driver = get_driver()
+    driver = RestartableDriver(get_driver)
     seen_tids = set()
     # (2026-10-04) 재수집 회차가 바뀌어도 이미 처리한 tid는 기억한다. 예전에는 회차마다 초기화돼서
     # 재수집 때 이미 저장한 공매 물건을 처음부터 다시 저장했다(같은 물건이 2번씩 저장되던 원인).
@@ -3282,192 +3318,201 @@ def main():
             login(driver, login_id, login_pw)
             time.sleep(1)
 
-        ca_recollect_attempt = 0
-        while collect_mode in ("type_a", "both"):
-            ca_recollect_attempt += 1
-            open_list_page(driver, BASE_URL, f"a{ca_recollect_attempt}")
-            time.sleep(1)
-            share_tids_ca = set()
-            if FETCH_DETAIL_DOCS:
-                print("\n[사전조회] '지분입찰 물건' 필터로 지분 물건 Tid만 먼저 수집합니다 (팝업 없음)...")
-                share_tids_ca = collect_share_tids(driver, apsl_amt_end_value)
+        try:
+            ca_recollect_attempt = 0
+            while collect_mode in ("type_a", "both"):
+                ca_recollect_attempt += 1
+                open_list_page(driver, BASE_URL, f"a{ca_recollect_attempt}")
+                time.sleep(1)
+                share_tids_ca = set()
+                if FETCH_DETAIL_DOCS:
+                    print("\n[사전조회] '지분입찰 물건' 필터로 지분 물건 Tid만 먼저 수집합니다 (팝업 없음)...")
+                    share_tids_ca = collect_share_tids(driver, apsl_amt_end_value)
 
-            apply_filters(driver, apsl_amt_end_value)
-            wait_for_list(driver)
-            ca_expected_total = get_total_count(driver)
-            if ca_expected_total is not None:
-                print(f"[검증] 사이트 기준 {TYPE_A_LABEL} 검색 결과 총 {ca_expected_total:,}건 확인 "
-                      f"(크롤링 완료 후 실제 수집/저장 건수와 비교합니다).")
-            set_page_size(driver)
-            wait_for_list(driver)
-
-            if FETCH_DETAIL_DOCS:
-                doc_session = build_requests_session(driver)
-
-            page_num = 1
-            page_stale_retry = 0
-            while page_num <= MAX_PAGES:
-                print(f"현재 {page_num} 페이지 데이터 추출 중...")
+                apply_filters(driver, apsl_amt_end_value)
                 wait_for_list(driver)
-                time.sleep(0.5)
-                rows = get_rows(driver)
+                ca_expected_total = get_total_count(driver)
+                if ca_expected_total is not None:
+                    print(f"[검증] 사이트 기준 {TYPE_A_LABEL} 검색 결과 총 {ca_expected_total:,}건 확인 "
+                          f"(크롤링 완료 후 실제 수집/저장 건수와 비교합니다).")
+                set_page_size(driver)
+                wait_for_list(driver)
 
-                if not rows:
-                    print("검색 결과가 없습니다. 종료합니다.")
-                    break
+                if FETCH_DETAIL_DOCS:
+                    doc_session = build_requests_session(driver)
 
-                prev_first_tid = rows[0].get_attribute("data-tid")
-                tot_no = len(rows)
-                page_extracted_count = 0
-                page_stale_count = 0
-                page_seen_count = 0   # 이미 처리한 물건(재훑기·같은 페이지 다시 읽기에서 건너뛴 것) - '데이터 없음'으로 오판하지 않기 위해 센다
-                for chk_no, row in enumerate(rows, start=1):
-                    check_run_deadline()
-                    tid = None
-                    cur_case = ""
-                    try:
-                        tid = row.get_attribute("data-tid")
-                        if tid in seen_tids:
-                            page_seen_count += 1
-                            continue
-                        seen_tids.add(tid)
-                        if len(seen_tids) % PROGRESS_EVERY == 0:
-                            progress_log(TYPE_A_LABEL, page_num, len(seen_tids), ca_expected_total)
-                        if tid in existing_tids_ca:
-                            # 이미 저장된 물건: 행 내용을 추출하지 않고 바로 건너뛴다(처리한 물건으로는 센다)
-                            total_skip_existing += 1
-                            page_extracted_count += 1
-                            _c = existing_tid_case_ca.get(tid, "")
-                            if _c:
-                                scanned_case_numbers_ca.add(_c)
-                            continue
-                        data = extract_row(row, tid, chk_no=chk_no, tot_no=tot_no)
-                        if not data:
-                            seen_tids.discard(tid)
-                            note_item_failure("A", TYPE_A_LABEL, tid, "", "추출실패", "extract_row가 데이터를 반환하지 않음")
-                            continue
-                        page_extracted_count += 1
-
-                        사건번호_key = (data[1] or "").strip()
-                        cur_case = 사건번호_key
-                        if 사건번호_key:
-                            scanned_case_numbers_ca.add(사건번호_key)
-                        if 사건번호_key and 사건번호_key in existing_case_numbers_notid:
-                            total_skip_existing += 1
-                            continue
-
-                        base_address = data[2]
-
-                        needs_detail = (tid in share_tids_ca) or is_multi_parcel(base_address)
-
-                        parcel_addrs, 등기요약, parcel_details = [], "", []
-                        if FETCH_DETAIL_DOCS and needs_detail and doc_session is not None:
-                            parcel_addrs, notes_text, 등기요약, 지분여부_상세, parcel_details = fetch_detail_info(
-                                driver, doc_session, tid, chk_no, tot_no, base_address
-                            )
-                            if 지분여부_상세:
-                                data[13] = 지분여부_상세
-                            elif tid in share_tids_ca:
-                                data[13] = "지분"
-                            if notes_text:
-                                if data[3] and data[3] != "-":
-                                    data[3] = f"{data[3]}\n\n{notes_text}"
-                                else:
-                                    data[3] = notes_text
-                        else:
-                            if tid in share_tids_ca:
-                                data[13] = "지분"
-                            data[14] = base_address
-
-                        note_parcel_shortfall("A", TYPE_A_LABEL, tid, 사건번호_key, base_address, parcel_addrs)
-                        total_new_count += 1
-                        if len(parcel_addrs) >= 2:
-                            # 2026-11-28: 필지별 면적·감평가·최저가(비례)를 넣는다. 못 맞추면 예전처럼 사건 값을 복사한다
-                            parcel_values = allocate_parcel_values(data, parcel_details, len(parcel_addrs))
-                            if parcel_values is None:
-                                print(f"  [tid={tid}] 필지별 면적·감정가를 표에서 맞추지 못해 사건 값을 그대로 씁니다")
-                            for parcel_idx, addr in enumerate(parcel_addrs):
-                                row_data = list(data)
-                                row_data[14] = addr
-                                if parcel_values is not None:
-                                    row_data[5], row_data[9], row_data[8] = parcel_values[parcel_idx]
-                                log_row(row_data)
-                                append_row_with_format(sheet, row_data, 등기요약)
-                        else:
-                            if parcel_addrs:
-                                data[14] = parcel_addrs[0]
-                            log_row(data)
-                            append_row_with_format(sheet, data, 등기요약)
-
-                        maybe_autosave(sheet, batch_ws, save_path, total_new_count, gsheet_sync_state)
-                    except StaleElementReferenceException:
-                        # (2026-09-13 수정) 예전에는 이 예외를 그대로 다시 던져서
-                        # (raise) 페이지 루프/재시도 루프/main() 전체를 통째로
-                        # 중단시켰다 - 실제로 물건 1건만 처리한 채로 전체 실행이
-                        # 끝나버리는 사고가 있었다. 물건 하나 처리 중 DOM 요소
-                        # 참조가 끊긴 것은 페이지가 그 사이 살짝 갱신됐다는 뜻일
-                        # 뿐이라, 다른 오류들과 마찬가지로 "이 물건만 건너뛰고
-                        # 계속 진행"하는 편이 훨씬 안전하다 - 이미 있는 재시도
-                        # 루프(스캔 건수 부족 시 재수집)가 놓친 물건을 나중에
-                        # 다시 채워준다.
-                        seen_tids.discard(tid)
-                        note_item_failure("A", TYPE_A_LABEL, tid, cur_case, "stale", "")
-                        print(f"[tid={tid}] 페이지 요소 참조가 끊겨 이 물건을 건너뜁니다.")
-                        page_stale_count += 1
-                        continue
-                    except Exception as e:
-                        seen_tids.discard(tid)
-                        note_item_failure("A", TYPE_A_LABEL, tid, cur_case, "예외", f"{type(e).__name__}: {e}")
-                        print(f"[tid={tid}] 이 물건 처리 중 오류가 발생해 건너뜁니다: {e}")
-                        continue
-
-                # (2026-09-30) 행이 있었는데(tot_no>0) 전부 stale로 실패한 경우는 "마지막
-                # 페이지"가 아니라 일시적 오류일 가능성이 높다 - 같은 페이지를 다시 읽는다
-                # (페이지를 넘기지 않음). 진짜로 데이터가 없는 마지막 페이지는 위에서 이미
-                # `if not rows` 로 걸러진다.
-                # (2026-11-30) 전부가 아니라 일부만 stale 이어도 그 페이지를 다시 읽는다. 이미 처리한 물건은 건너뛰고 놓친 것만 채운다.
-                # 예전에는 전부 실패한 페이지만 다시 읽어서, 81건이 stale 로 빠진 페이지(W48 41쪽)는 그대로 넘어가 물건이 통째로 누락됐다.
-                if stale_page_needs_retry(page_stale_count, page_stale_retry):
-                    page_stale_retry += 1
-                    stat_inc("page_retry")
-                    print(f"[재시도] {page_num} 페이지에서 {page_stale_count}건이 일시적 오류(stale)로 추출 실패해 "
-                          f"같은 페이지를 다시 읽습니다 ({page_stale_retry}/{PAGE_STALE_RETRY_LIMIT}회차)...")
-                    time.sleep(1.5)
-                    continue
+                page_num = 1
                 page_stale_retry = 0
+                while page_num <= MAX_PAGES:
+                    print(f"현재 {page_num} 페이지 데이터 추출 중...")
+                    wait_for_list(driver)
+                    time.sleep(0.5)
+                    rows = get_rows(driver)
 
-                # (2026-11-30) 이미 처리한 물건뿐인 페이지(재훑기)는 끝이 아니다. 예전에는 '추출된 데이터가 없다'며 2쪽에서 재훑기가 끝나
-                # 놓친 물건을 한 건도 못 채웠다(W48: 8,958건 중 8,824건에서 멈춤).
-                if page_has_no_data(page_extracted_count, page_seen_count, page_num):
-                    if page_stale_count >= tot_no > 0:
-                        # 전부 stale로 실패(재시도 한도 초과)한 페이지는 끝이 아니므로 다음 페이지로 진행한다
-                        print(f"[경고] {page_num} 페이지 전체가 stale로 실패했지만 끝이 아니므로 다음 페이지로 넘어갑니다.")
-                    else:
-                        print("이 페이지에서 추출된 데이터가 없어 종료합니다.")
+                    if not rows:
+                        print("검색 결과가 없습니다. 종료합니다.")
                         break
 
-                next_page = page_num + 1
-                if not go_to_page(driver, next_page, prev_first_tid):
-                    print("마지막 페이지에 도달했습니다.")
-                    break
-                page_num = next_page
+                    prev_first_tid = rows[0].get_attribute("data-tid")
+                    tot_no = len(rows)
+                    page_extracted_count = 0
+                    page_stale_count = 0
+                    page_seen_count = 0   # 이미 처리한 물건(재훑기·같은 페이지 다시 읽기에서 건너뛴 것) - '데이터 없음'으로 오판하지 않기 위해 센다
+                    for chk_no, row in enumerate(rows, start=1):
+                        check_run_deadline()
+                        tid = None
+                        cur_case = ""
+                        try:
+                            tid = row.get_attribute("data-tid")
+                            if tid in seen_tids:
+                                page_seen_count += 1
+                                continue
+                            seen_tids.add(tid)
+                            if len(seen_tids) % PROGRESS_EVERY == 0:
+                                progress_log(TYPE_A_LABEL, page_num, len(seen_tids), ca_expected_total)
+                            if tid in existing_tids_ca:
+                                # 이미 저장된 물건: 행 내용을 추출하지 않고 바로 건너뛴다(처리한 물건으로는 센다)
+                                total_skip_existing += 1
+                                page_extracted_count += 1
+                                _c = existing_tid_case_ca.get(tid, "")
+                                if _c:
+                                    scanned_case_numbers_ca.add(_c)
+                                continue
+                            data = extract_row(row, tid, chk_no=chk_no, tot_no=tot_no)
+                            if not data:
+                                seen_tids.discard(tid)
+                                note_item_failure("A", TYPE_A_LABEL, tid, "", "추출실패", "extract_row가 데이터를 반환하지 않음")
+                                continue
+                            page_extracted_count += 1
 
-            ca_scan_complete = True
-            ca_end_total = read_end_total(driver)
-            ca_expected_effective = effective_expected(ca_expected_total, ca_end_total, TYPE_A_LABEL)
-            if ca_expected_total is not None:
-                print(f"[검증] {TYPE_A_LABEL} 사이트 총 건수: 시작 {ca_expected_total:,} / 끝 "
-                      f"{format(ca_end_total, ',') if ca_end_total is not None else '확인불가'} "
-                      f"-> 비교 기준 {ca_expected_effective:,}건 (처리한 물건 {len(seen_tids):,}건)")
-            if ca_expected_total is None or len(seen_tids) >= ca_expected_effective:
-                break
-            if ca_recollect_attempt >= MAX_RECOLLECT_ATTEMPTS:
-                print(f"[검증] ⚠️ {TYPE_A_LABEL} 재시도 한도({MAX_RECOLLECT_ATTEMPTS}회)에 도달해 "
-                      f"더 이상 재시도하지 않고 지금까지 수집된 내용으로 진행합니다.")
-                break
-            print(f"\n[검증] {TYPE_A_LABEL} 스캔 건수({len(seen_tids):,})가 사이트 총 "
-                  f"건수({ca_expected_effective:,})보다 적어, 놓친 물건을 찾기 위해 목록을 처음부터 "
-                  f"다시 훑습니다 ({ca_recollect_attempt}/{MAX_RECOLLECT_ATTEMPTS}회차 재시도)...")
+                            사건번호_key = (data[1] or "").strip()
+                            cur_case = 사건번호_key
+                            if 사건번호_key:
+                                scanned_case_numbers_ca.add(사건번호_key)
+                            if 사건번호_key and 사건번호_key in existing_case_numbers_notid:
+                                total_skip_existing += 1
+                                continue
+
+                            base_address = data[2]
+
+                            needs_detail = (tid in share_tids_ca) or is_multi_parcel(base_address)
+
+                            parcel_addrs, 등기요약, parcel_details = [], "", []
+                            if FETCH_DETAIL_DOCS and needs_detail and doc_session is not None:
+                                parcel_addrs, notes_text, 등기요약, 지분여부_상세, parcel_details = fetch_detail_info(
+                                    driver, doc_session, tid, chk_no, tot_no, base_address
+                                )
+                                if 지분여부_상세:
+                                    data[13] = 지분여부_상세
+                                elif tid in share_tids_ca:
+                                    data[13] = "지분"
+                                if notes_text:
+                                    if data[3] and data[3] != "-":
+                                        data[3] = f"{data[3]}\n\n{notes_text}"
+                                    else:
+                                        data[3] = notes_text
+                            else:
+                                if tid in share_tids_ca:
+                                    data[13] = "지분"
+                                data[14] = base_address
+
+                            note_parcel_shortfall("A", TYPE_A_LABEL, tid, 사건번호_key, base_address, parcel_addrs)
+                            total_new_count += 1
+                            if len(parcel_addrs) >= 2:
+                                # 2026-11-28: 필지별 면적·감평가·최저가(비례)를 넣는다. 못 맞추면 예전처럼 사건 값을 복사한다
+                                parcel_values = allocate_parcel_values(data, parcel_details, len(parcel_addrs))
+                                if parcel_values is None:
+                                    print(f"  [tid={tid}] 필지별 면적·감정가를 표에서 맞추지 못해 사건 값을 그대로 씁니다")
+                                for parcel_idx, addr in enumerate(parcel_addrs):
+                                    row_data = list(data)
+                                    row_data[14] = addr
+                                    if parcel_values is not None:
+                                        row_data[5], row_data[9], row_data[8] = parcel_values[parcel_idx]
+                                    log_row(row_data)
+                                    append_row_with_format(sheet, row_data, 등기요약)
+                            else:
+                                if parcel_addrs:
+                                    data[14] = parcel_addrs[0]
+                                log_row(data)
+                                append_row_with_format(sheet, data, 등기요약)
+
+                            maybe_autosave(sheet, batch_ws, save_path, total_new_count, gsheet_sync_state)
+                        except StaleElementReferenceException:
+                            # (2026-09-13 수정) 예전에는 이 예외를 그대로 다시 던져서
+                            # (raise) 페이지 루프/재시도 루프/main() 전체를 통째로
+                            # 중단시켰다 - 실제로 물건 1건만 처리한 채로 전체 실행이
+                            # 끝나버리는 사고가 있었다. 물건 하나 처리 중 DOM 요소
+                            # 참조가 끊긴 것은 페이지가 그 사이 살짝 갱신됐다는 뜻일
+                            # 뿐이라, 다른 오류들과 마찬가지로 "이 물건만 건너뛰고
+                            # 계속 진행"하는 편이 훨씬 안전하다 - 이미 있는 재시도
+                            # 루프(스캔 건수 부족 시 재수집)가 놓친 물건을 나중에
+                            # 다시 채워준다.
+                            seen_tids.discard(tid)
+                            note_item_failure("A", TYPE_A_LABEL, tid, cur_case, "stale", "")
+                            print(f"[tid={tid}] 페이지 요소 참조가 끊겨 이 물건을 건너뜁니다.")
+                            page_stale_count += 1
+                            continue
+                        except Exception as e:
+                            seen_tids.discard(tid)
+                            note_item_failure("A", TYPE_A_LABEL, tid, cur_case, "예외", f"{type(e).__name__}: {e}")
+                            print(f"[tid={tid}] 이 물건 처리 중 오류가 발생해 건너뜁니다: {e}")
+                            continue
+
+                    # (2026-09-30) 행이 있었는데(tot_no>0) 전부 stale로 실패한 경우는 "마지막
+                    # 페이지"가 아니라 일시적 오류일 가능성이 높다 - 같은 페이지를 다시 읽는다
+                    # (페이지를 넘기지 않음). 진짜로 데이터가 없는 마지막 페이지는 위에서 이미
+                    # `if not rows` 로 걸러진다.
+                    # (2026-11-30) 전부가 아니라 일부만 stale 이어도 그 페이지를 다시 읽는다. 이미 처리한 물건은 건너뛰고 놓친 것만 채운다.
+                    # 예전에는 전부 실패한 페이지만 다시 읽어서, 81건이 stale 로 빠진 페이지(W48 41쪽)는 그대로 넘어가 물건이 통째로 누락됐다.
+                    if stale_page_needs_retry(page_stale_count, page_stale_retry):
+                        page_stale_retry += 1
+                        stat_inc("page_retry")
+                        print(f"[재시도] {page_num} 페이지에서 {page_stale_count}건이 일시적 오류(stale)로 추출 실패해 "
+                              f"같은 페이지를 다시 읽습니다 ({page_stale_retry}/{PAGE_STALE_RETRY_LIMIT}회차)...")
+                        time.sleep(1.5)
+                        continue
+                    page_stale_retry = 0
+
+                    # (2026-11-30) 이미 처리한 물건뿐인 페이지(재훑기)는 끝이 아니다. 예전에는 '추출된 데이터가 없다'며 2쪽에서 재훑기가 끝나
+                    # 놓친 물건을 한 건도 못 채웠다(W48: 8,958건 중 8,824건에서 멈춤).
+                    if page_has_no_data(page_extracted_count, page_seen_count, page_num):
+                        if page_stale_count >= tot_no > 0:
+                            # 전부 stale로 실패(재시도 한도 초과)한 페이지는 끝이 아니므로 다음 페이지로 진행한다
+                            print(f"[경고] {page_num} 페이지 전체가 stale로 실패했지만 끝이 아니므로 다음 페이지로 넘어갑니다.")
+                        else:
+                            print("이 페이지에서 추출된 데이터가 없어 종료합니다.")
+                            break
+
+                    next_page = page_num + 1
+                    if not go_to_page(driver, next_page, prev_first_tid):
+                        print("마지막 페이지에 도달했습니다.")
+                        break
+                    page_num = next_page
+
+                ca_scan_complete = True
+                ca_end_total = read_end_total(driver)
+                ca_expected_effective = effective_expected(ca_expected_total, ca_end_total, TYPE_A_LABEL)
+                if ca_expected_total is not None:
+                    print(f"[검증] {TYPE_A_LABEL} 사이트 총 건수: 시작 {ca_expected_total:,} / 끝 "
+                          f"{format(ca_end_total, ',') if ca_end_total is not None else '확인불가'} "
+                          f"-> 비교 기준 {ca_expected_effective:,}건 (처리한 물건 {len(seen_tids):,}건)")
+                if ca_expected_total is None or len(seen_tids) >= ca_expected_effective:
+                    break
+                if ca_recollect_attempt >= MAX_RECOLLECT_ATTEMPTS:
+                    print(f"[검증] ⚠️ {TYPE_A_LABEL} 재시도 한도({MAX_RECOLLECT_ATTEMPTS}회)에 도달해 "
+                          f"더 이상 재시도하지 않고 지금까지 수집된 내용으로 진행합니다.")
+                    break
+                print(f"\n[검증] {TYPE_A_LABEL} 스캔 건수({len(seen_tids):,})가 사이트 총 "
+                      f"건수({ca_expected_effective:,})보다 적어, 놓친 물건을 찾기 위해 목록을 처음부터 "
+                      f"다시 훑습니다 ({ca_recollect_attempt}/{MAX_RECOLLECT_ATTEMPTS}회차 재시도)...")
+        except Exception as e:  # noqa: BLE001  경매가 실패해도 공매는 이어서 수집한다
+            if collect_mode != "both":
+                raise
+            fatal_note = f"{TYPE_A_LABEL} 수집 중 예외 {type(e).__name__}: {str(e)[:200]}"
+            print("\n[오류] " + fatal_note)
+            print(traceback.format_exc())
+            dump_page_diag(driver, "ca_fatal")
+            driver.restart()
 
         pa_recollect_attempt = 0
         while collect_mode in ("type_b", "both"):
@@ -3483,8 +3528,7 @@ def main():
                 print(f"\n{TYPE_B_LABEL} 물건 수집을 시작합니다...")
             pa_list_ok = True
             try:
-                driver.get(PA_BASE_URL)
-                wait_for_list(driver)
+                open_list_page(driver, PA_BASE_URL, "b")
                 time.sleep(1)
             except Exception as e:
                 print(f"{TYPE_B_LABEL} 목록 페이지 접속 실패: {e} - {TYPE_B_LABEL} 수집을 건너뜁니다.")

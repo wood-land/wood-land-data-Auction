@@ -1378,7 +1378,58 @@ def get_driver():
               "(Selenium이 알아서 찾은 브라우저를 사용).")
 
     service = Service()
-    return webdriver.Chrome(service=service, options=chrome_options)
+    driver = webdriver.Chrome(service=service, options=chrome_options)
+    driver.set_page_load_timeout(90)
+    return driver
+
+
+class RestartableDriver:
+    """크롬이 응답을 멈추면 새 크롬으로 바꿔 끼울 수 있게 감싼 것(나머지 동작은 원래 driver 그대로)."""
+
+    def __init__(self, factory):
+        self._factory = factory
+        self._d = factory()
+        self.needs_login = False
+
+    def __getattr__(self, name):
+        return getattr(self._d, name)
+
+    def restart(self):
+        try:
+            self._d.quit()
+        except Exception:  # noqa: BLE001  멈춘 크롬은 종료도 실패할 수 있다
+            pass
+        self._d = self._factory()
+        self.needs_login = True   # 새 크롬은 로그인이 풀려 있다
+        print("[접속] 크롬을 새로 띄웠습니다.")
+
+
+_LOGIN = {}   # login() 에 넘긴 아이디·비밀번호(크롬을 새로 띄운 뒤 다시 로그인할 때 쓴다)
+
+
+def open_list_page(driver, url, tag="list", tries=4, wait=45):
+    """목록 화면을 열고 #lsTbody 가 나타날 때까지 기다린다. 못 열면 크롬을 새로 띄워 간격을 늘려 다시 시도한다(마지막엔 예외를 그대로 올린다)."""
+    last = None
+    for attempt in range(1, tries + 1):
+        try:
+            driver.get(url)
+            wait_for_list(driver, timeout=wait)
+            if getattr(driver, "needs_login", False) and _LOGIN:
+                login(driver, _LOGIN["id"], _LOGIN["pw"])
+                driver.needs_login = False
+                driver.get(url)
+                wait_for_list(driver, timeout=wait)
+            return
+        except Exception as e:  # noqa: BLE001
+            last = e
+            print(f"[접속] {tag} 목록 화면 열기 실패 ({attempt}/{tries}회): {type(e).__name__}: {str(e)[:160]}", flush=True)
+            if attempt < tries:
+                time.sleep(60 * attempt)
+                try:
+                    driver.restart()
+                except Exception as e2:  # noqa: BLE001
+                    print(f"[접속] 크롬 다시 띄우기 실패: {e2}")
+    raise last
 
 
 def dismiss_alert_if_present(driver, tid=None):
@@ -1393,6 +1444,7 @@ def dismiss_alert_if_present(driver, tid=None):
 
 
 def login(driver, login_id, password):
+    _LOGIN.update(id=login_id, pw=password)
     if not login_id or not password:
         print("로그인 정보가 입력되지 않아 로그인을 건너뜁니다 (상세페이지 관련 항목은 비어있게 됩니다).")
         return False
@@ -1706,7 +1758,7 @@ def extract_row(row, tid, chk_no=None, tot_no=None):
             raw_time = time_el.text.strip().strip("()")
             yy, mm, dd = raw_date.split(".")
             hh, mi = raw_time.split(":")
-            입찰일 = datetime(2000 + int(yy), int(mm), int(dd), int(hh), int(mi))
+            입찰일 = datetime(2000 + int(yy) % 100, int(mm), int(dd), int(hh), int(mi))
         except Exception:
             pass
 
@@ -3210,12 +3262,11 @@ def main():
                   f"건너뛰어지고 로컬 xlsx만 저장됩니다.")
         google_sh = get_google_spreadsheet()
 
-    driver = get_driver()
+    driver = RestartableDriver(get_driver)
     category_summaries = []
 
     try:
-        driver.get(BASE_URL)
-        wait_for_list(driver)
+        open_list_page(driver, BASE_URL, "start")
         time.sleep(1)
 
         if FETCH_DETAIL_DOCS:
@@ -3235,8 +3286,7 @@ def main():
             # (v2 수정) 앞 물건종류의 공매 수집이 끝나면 브라우저가 공매 목록 화면에 있다. 경매 목록 화면으로
             # 되돌아가지 않으면 두 번째 물건종류(근린상가)의 경매 필터(#endDt 등)를 못 찾아 0건이 된다.
             try:
-                driver.get(BASE_URL)
-                wait_for_list(driver)
+                open_list_page(driver, BASE_URL, ctgr_label)
                 time.sleep(1)
             except Exception as e:
                 print(f"[{ctgr_label}] 경매 목록 화면 이동 실패(계속 진행): {e}")
@@ -3457,8 +3507,7 @@ def main():
                 if pa_ctgr_select_value is None:
                     raise _SkipSection()   # 경매 전용 항목: 공매 수집 없음
                 print(f"\n[{TYPE_B_LABEL}/{ctgr_label}] 공매 수집 시작...")
-                driver.get(PA_BASE_URL)
-                wait_for_list(driver)
+                open_list_page(driver, PA_BASE_URL, "pa")
                 time.sleep(1)
 
                 for prptdvsn_value, prptdvsn_label in ([] if TEST_MAX_NEW_ITEMS else PA_PRPTDVSN_VALUES):   # 테스트 모드는 공매 생략
