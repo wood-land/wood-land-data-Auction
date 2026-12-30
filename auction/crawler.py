@@ -3143,6 +3143,17 @@ def go_to_page(driver, target_page, prev_first_tid):
     return True
 
 
+RESUME_TAB_ENV = os.environ.get("RESUME_TAB", "").strip()   # 이어받기: 'latest' 또는 'YYYYMMDD_Wxx_data'
+
+
+def resolve_resume_tab(value, titles):
+    """이어받을 예약 탭 이름. latest = 가장 최신 'YYYYMMDD_Wxx_data'. 해당 탭이 없으면 빈 문자열."""
+    weeks = sorted(t for t in titles if WEEK_TAB_PATTERN.match(t))
+    if value == "latest":
+        return weeks[-1] if weeks else ""
+    return value if value in weeks else ""
+
+
 def main():
     collect_mode = prompt_collect_mode()
     apsl_amt_end_value = prompt_apsl_amt_end()
@@ -3173,6 +3184,15 @@ def main():
         if is_scheduled_run:
             current_week_label = _week_tab_name(오늘_date)
             prev_week_label = _week_tab_name(오늘_date - timedelta(days=7))
+            if RESUME_TAB_ENV:
+                sh_for_resume = get_google_spreadsheet()
+                if sh_for_resume is None:
+                    raise SystemExit("이어받기: 구글 시트를 열지 못했습니다.")
+                current_week_label = resolve_resume_tab(RESUME_TAB_ENV, [w.title for w in sh_for_resume.worksheets()])
+                if not current_week_label:
+                    raise SystemExit(f"이어받기: 대상 탭을 찾지 못했습니다({RESUME_TAB_ENV})")
+                tab_day = datetime.strptime(current_week_label[:8], "%Y%m%d").date()
+                prev_week_label = _week_tab_name(tab_day - timedelta(days=7))
             print(f"\n=== 구글 시트 탭(예약 실행 전용): {current_week_label} ===")
             print(f"이 탭에 이미 있는 사건번호는 상세페이지/PDF 요청 없이 건너뜁니다. "
                   f"지난주 탭({prev_week_label})과 비교해 매각완료로 추정되는 물건 수를 실행이 끝날 때 안내합니다.")
@@ -3956,7 +3976,9 @@ def main():
             # 오래된 탭 자동 정리 - 트리거 종류별로 자기 몫의 탭만 정리한다(예약
             # 실행은 예약 전용 주차 탭을, 수동 실행은 수동 전용 탭을). 과거 데이터는
             # 필요 없다는 방침에 따라 둘 다 보관 기간을 최소로 유지한다.
-            if is_scheduled_run and google_sh is not None:
+            if RESUME_TAB_ENV:
+                pass   # 이어받기는 어떤 탭도 지우지 않는다
+            elif is_scheduled_run and google_sh is not None:
                 # 2026-11-27: 이번 주 탭이 비어 있는데(수집 실패) 지난주 탭을 지워 11,319행이 사라졌다. 이번 주 탭에 데이터가 충분할 때만 지난 탭을 지운다.
                 if week_tab_has_enough_data(current_week_ws, google_sh, prev_week_label):
                     cleanup_old_week_tabs(google_sh, GOOGLE_SHEET_WEEK_RETENTION)

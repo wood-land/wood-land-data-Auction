@@ -52,3 +52,12 @@ class RestartTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResumeTabTest(unittest.TestCase):
+    def test_resolve(self):
+        titles = ["20261219_manual_data", "20261226_W52_data", "20270102_W53_data", "_batch_20270102_W53_data_x", "_run_log"]
+        self.assertEqual(C.resolve_resume_tab("latest", titles), "20270102_W53_data")
+        self.assertEqual(C.resolve_resume_tab("20261226_W52_data", titles), "20261226_W52_data")
+        self.assertEqual(C.resolve_resume_tab("20261226_manual_data", titles), "")
+        self.assertEqual(C.resolve_resume_tab("latest", ["_run_log"]), "")
